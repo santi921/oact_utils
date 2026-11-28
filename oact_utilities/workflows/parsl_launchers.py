@@ -21,7 +21,14 @@ class PbsdshLauncher(Launcher):
         super().__init__(debug=debug)
         self.helper_dir = str(Path(helper_dir).resolve())
 
-    def __call__(self, command: str, tasks_per_node: int, nodes_per_block: int) -> str:
+    def __call__(
+        self,
+        command: str,
+        tasks_per_node: int,
+        nodes_per_block: int,
+        script_dir: str = "",
+    ) -> str:
+        # Parsl >= 2026.11 passes script_dir; helper scripts go to helper_dir instead.
         debug_num = int(self.debug)
 
         return f"""set -e
