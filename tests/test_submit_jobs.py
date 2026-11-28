@@ -1541,6 +1541,16 @@ class TestBuildParslConfigPbsPro:
         assert 'pbsdsh -n "$NODE_INDEX"' in wrapped
         assert "mpiexec" not in wrapped
 
+    def test_pbsdsh_launcher_accepts_parsl_script_dir(self, tmp_path):
+        """Parsl >= 2026.11 passes script_dir as a 4th positional argument."""
+        from oact_utilities.workflows.parsl_launchers import PbsdshLauncher
+
+        launcher = PbsdshLauncher(tmp_path / "helpers")
+        three = launcher("echo hi", 2, 4)
+        four = launcher("echo hi", 2, 4, str(tmp_path / "submit_scripts"))
+        assert three == four
+        assert "TASKS_PER_NODE=2" in four
+
     def test_nodes_per_block_passed_to_provider(self):
         """nodes_per_block value is forwarded to PBSProProvider."""
         from oact_utilities.workflows.submit_jobs import build_parsl_config_pbspro
