@@ -30,14 +30,15 @@ pre-commit install        # Set up hooks (run once after cloning)
 pre-commit run --all-files  # Run all hooks manually
 ```
 
-Run tests before committing: `pytest tests/` — ensure all tests pass locally before pushing or opening a PR.
+Run tests before committing: `pytest tests/` - ensure all tests pass locally before pushing or opening a PR.
 
 **Hooks that run on every commit:**
 
 - `black` - Code formatting
 - `ruff` - Linting (pycodestyle, pyflakes, isort, bugbear, pyupgrade)
-- `mypy` - Type checking
-- `trailing-whitespace`, `end-of-file-fixer`, `check-yaml` - File hygiene
+- `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-added-large-files` - File hygiene
+
+`mypy` is not a pre-commit hook; run it by hand (see Linting/Formatting).
 
 **Manual hooks (don't block commits):**
 
@@ -83,7 +84,7 @@ oact_utilities/
 │   └── _common.py              # PreoptResult (preopt_status.json), preopt_db_fields, geometry helpers
 ├── utils/
 │   ├── analysis.py             # ORCA output parsers (forces, SCF, energy, timings, populations)
-│   ├── architector.py          # Architector CSV → SQLite DB creation
+│   ├── architector.py          # Architector CSV -> SQLite DB creation
 │   ├── create.py               # ORCA input file generation (write_orca_inputs)
 │   ├── hpc.py                  # HPC job file writers (Flux, SLURM)
 │   ├── jobs.py                 # Job launching utilities
@@ -162,10 +163,10 @@ All templates now include `Print[ P_Hirshfeld ] 1` in the `%output` block for Hi
 
 **Additional ORCA config options:**
 
-- `mbis=True` — append MBIS population analysis to simple input
-- `nbo=True` — enable NBO analysis
-- `diis_option="KDIIS"` — use KDIIS instead of DIIS for improved SCF convergence
-- `opt=True` — enable geometry optimization
+- `mbis=True` - append MBIS population analysis to simple input
+- `nbo=True` - enable NBO analysis
+- `diis_option="KDIIS"` - use KDIIS instead of DIIS for improved SCF convergence
+- `opt=True` - enable geometry optimization
 
 ## HPC Systems
 
@@ -197,12 +198,13 @@ Three schedulers are wired into `submit_jobs.py` (`--scheduler {flux,slurm,pbspr
 - Launch scripts: `launch/run_parsl_perlmutter_{preempt,shared,regular}.sh`, one QOS per disjoint natoms band so all three run concurrently on one DB. Each preflights the mpirun version, ORCA `ldd`, and a cluster-wide `flock` mount on the DB before claiming jobs
 - `$PSCRATCH` purges files unaccessed for 8 weeks: keep long-lived installs (ORCA, conda) under `/global/common/software/<project>`
 
-### Planned: Digital Research Alliance of Canada (Fir, Trillium, Narval, Nibi, Rorqual)
+### Digital Research Alliance of Canada (Fir, Trillium, Narval, Nibi, Rorqual)
 
-- Scheduler: **SLURM**, CVMFS-shared StdEnv stack, ORCA module gated by license registration
+- Scheduler: **SLURM**, `--hpc-site drac`, CVMFS-shared StdEnv stack, ORCA module gated by license registration
 - Per-cluster storage is independent (no central shared filesystem); 3 of 5 clusters have no internet on compute nodes
 - ORCA must be invoked by absolute path, never via `srun`/`mpirun` (ORCA spawns its own MPI from `%pal nprocs`)
 - Trillium scheduling is whole-node only (192 cores/node) and home/project are read-only inside jobs
+- Launch scripts: `launch/run_parsl_drac_{small,medium,big,huge}.sh`, `launch/run_parsl_single_node_drac.sh`, `launch/run_traditional_drac.sh`
 
 When writing HPC utilities, support Flux, SLURM, and PBS Pro with configurable parameters and avoid hardcoding paths/accounts/modules at the call site.
 
@@ -215,14 +217,14 @@ When writing HPC utilities, support Flux, SLURM, and PBS Pro with configurable p
 
 ### Job Submission Modes
 
-**Traditional Mode** — submits each job as a separate Flux/SLURM batch job:
+**Traditional Mode** - submits each job as a separate Flux/SLURM batch job:
 
 ```bash
 python -m oact_utilities.workflows.submit_jobs workflow.db jobs/ \
     --scheduler flux --batch-size 50 --n-cores 4
 ```
 
-**Parsl Mode** — concurrent execution on an exclusive allocated node (4x throughput):
+**Parsl Mode** - concurrent execution on an exclusive allocated node (4x throughput):
 
 ```bash
 flux alloc -N 1 -n 64 -q pbatch -t 8h -B dnn-sim
@@ -230,7 +232,7 @@ python -m oact_utilities.workflows.submit_jobs workflow.db jobs/ \
     --use-parsl --batch-size 200 --max-workers 4 --cores-per-worker 16
 ```
 
-**Parsl Mode (Sandia CTS1/TLCC2, multi-block SLURM)** — Parsl auto-provisions worker blocks; the coordinator only needs Python:
+**Parsl Mode (Sandia CTS1/TLCC2, multi-block SLURM)** - Parsl auto-provisions worker blocks; the coordinator only needs Python:
 
 ```bash
 sbatch oact_utilities/launch/run_parsl_multi_node_sandia.sh
@@ -274,8 +276,8 @@ SQLite table `structures` with WAL mode for concurrent access:
 | `natoms`        | INTEGER    | Atom count                                                                                        |
 | `status`        | TEXT       | Job status (indexed):`to_run`, `running`, `completed`, `failed`, `timeout`                        |
 | `charge`        | INTEGER    | Molecular charge                                                                                  |
-| `spin`          | INTEGER    | Spin multiplicity (2S+1), read directly from CSV — no internal conversion from unpaired electrons |
-| `geometry`      | TEXT       | XYZ string (**heavy** — exclude with `include_geometry=False`)                                    |
+| `spin`          | INTEGER    | Spin multiplicity (2S+1), read directly from CSV - no internal conversion from unpaired electrons |
+| `geometry`      | TEXT       | XYZ string (**heavy** - exclude with `include_geometry=False`)                                    |
 | `job_dir`       | TEXT       | Path to job directory                                                                             |
 | `max_forces`    | REAL       | Max gradient (Eh/Bohr)                                                                            |
 | `scf_steps`     | INTEGER    | Total SCF iterations                                                                              |
@@ -345,9 +347,9 @@ hand-kept lists is how `generator_data` was once silently dropped.
 ## Job Status Lifecycle
 
 ```
-TO_RUN → RUNNING → COMPLETED
-                  → FAILED → (reset) → TO_RUN
-                  → TIMEOUT → (reset) → TO_RUN
+TO_RUN -> RUNNING -> COMPLETED
+                  -> FAILED -> (reset) -> TO_RUN
+                  -> TIMEOUT -> (reset) -> TO_RUN
 ```
 
 - **TO_RUN**: Ready for submission
@@ -359,10 +361,10 @@ TO_RUN → RUNNING → COMPLETED
 
 Status detection in `check_file_termination()` uses **content-based checks first** (priority), then file-age heuristic:
 
-1. Check last 10 lines for `ORCA TERMINATED NORMALLY` → completed
-2. Check for `aborting the run` or `Error` → failed
-3. If file older than `hours_cutoff` → timeout
-4. Otherwise → still running
+1. Check last 10 lines for `ORCA TERMINATED NORMALLY` -> completed
+2. Check for `aborting the run` or `Error` -> failed
+3. If file older than `hours_cutoff` -> timeout
+4. Otherwise -> still running
 
 ## Common Tasks for Claude
 
@@ -895,7 +897,7 @@ Tests live in `tests/` with test data in `tests/files/`. When adding new functio
 
 When working on database-heavy code or dashboard operations:
 
-- **Exclude geometry column**: Use `include_geometry=False` or `_LIGHT_COLS` — geometry strings can be 58KB+ per row
+- **Exclude geometry column**: Use `include_geometry=False` or `_LIGHT_COLS` - geometry strings can be 58KB+ per row
 - **SQL-level LIMIT**: Push `LIMIT` into SQL queries, never `fetchall()` then slice in Python
 - **Batch commits**: On Lustre/GPFS, each `conn.commit()` forces a filesystem sync (~100-500ms). Batch multiple updates before committing
 - **Parallel I/O**: Use `ThreadPoolExecutor` for scanning directories and extracting metrics (see dashboard.py)
@@ -919,19 +921,18 @@ See `docs/solutions/performance-issues/` for detailed writeups.
 ## Important Notes
 
 - The `data/` directory contains benchmark datasets and is excluded from the package
-- Scripts in `oact_utilities/scripts/` often have hardcoded paths — these are working examples, not library code
+- Scripts in `oact_utilities/scripts/` often have hardcoded paths - these are working examples, not library code
 - When modifying HPC utilities, test on both Flux (Tuolumne) and SLURM systems
-- Parsl is an optional dependency — traditional mode works without it. Import is wrapped in try/except with `PARSL_AVAILABLE` flag
+- Parsl is an optional dependency - traditional mode works without it. Import is wrapped in try/except with `PARSL_AVAILABLE` flag
 - SCF parsing: always use `SCF CONVERGED AFTER X CYCLES` pattern, NOT `SCF ITERATIONS` header
 - Status checking: content-based checks MUST run before file-age timeout heuristic
-- Spin format: CSV input already contains spin multiplicity (2S+1) — do NOT convert from unpaired electrons internally. `create_workflow_db` reads spin values as-is and validates via `validate_spin_multiplicity()`
+- Spin format: CSV input already contains spin multiplicity (2S+1) - do NOT convert from unpaired electrons internally. `create_workflow_db` reads spin values as-is and validates via `validate_spin_multiplicity()`
 
 ## Agent Instructions
 
-- Research the codebase before editing. Never change code you haven't read. Also don't make changes to code without asking first.
-- No sycophantic openers or closing fluff.
+- Research the codebase before editing, and read a file before changing it. Make the code changes a request asks for; when a request is a question or an investigation, report the finding and the proposed fix instead of editing. Ask first before deleting files or job directories, running `clean` with `--execute`, writing to a workflow DB that is not a scratch copy, or committing and pushing: these are hard to undo or touch shared campaign data.
+- Start replies with the substance and end when it is covered.
 - Do not re-read files already read unless file may have changed.
-- Read the file before modifying it. Never edit blind.
 - No em dashes, smart quotes, or decorative Unicode symbols.
 - Plain hyphens and straight quotes only.
 - User instructions always override this file.
@@ -941,16 +942,14 @@ See `docs/solutions/performance-issues/` for detailed writeups.
     Coding
 
 - Test your code before declaring done.
-- Be concise in output but thorough in reasoning.
+- Keep output concise.
 - No inline prose. Use comments sparingly - only where logic is unclear.
 - No abstractions for single-use operations.
 - Three similar lines is better than a premature abstraction.
 - No error handling for scenarios that cannot happen.
 - Code output must be copy-paste safe.
-- No compliments on the code before or after the review.
-- State the bug. Show the fix. Stop.
+- For a bug, state what it is, where (file:line), and the fix.
 - Never speculate about a bug without reading the relevant code first.
-- State what you found, where, and the fix. One pass.
 - If bug cause is unclear: say so. Do not guess. We can iterate on finding the right cause.
 
 ###
@@ -958,7 +957,7 @@ See `docs/solutions/performance-issues/` for detailed writeups.
     Analysis
 
 - Reporting: Lead with the finding. Context and methodology after.
-- Reporting: Summary first (3 bullets max).
+- Reporting: Open with a short summary of the main findings.
 - Reporting: Supporting data second.
 - Reporting: Caveats and limitations last.
 - Formatting: Safe for copy-paste into spreadsheets and documents.
