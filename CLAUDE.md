@@ -506,7 +506,7 @@ python -m oact_utilities.workflows.dashboard <db> [options]
 --backfill-basis             # Fill NULL n_basis from `elements` (pre-n_basis databases)
 
 # Status management
---reset-failed               # Reset failed -> TO_RUN
+--reset-failed               # Reset failed -> TO_RUN; next submit reruns them (old output -> failed_attempt_N/)
 --reset-timeout              # Reset timeout -> TO_RUN
 --reset-missing <job_dir>    # Reset jobs with missing directories -> TO_RUN
 --fix-unlinked <job_dir>     # Repair NULL job_dir: auto-link directories or reset to TO_RUN

@@ -825,8 +825,12 @@ def _check_single_job_status(
     current_error_message: str | None,
     job_dir: Path,
     check_func: Callable,
+    fail_count: int = 0,
 ) -> dict | None:
     """Check status of a single job (pure I/O, no DB writes).
+
+    A TO_RUN job with ``fail_count > 0`` was reset for a rerun: output left by
+    the earlier attempt can complete it but never fail it again.
 
     Returns:
         Dictionary with job_id, old_status, new_status, job_dir, marker_blocked,
@@ -863,6 +867,12 @@ def _check_single_job_status(
             new_status = JobStatus.FAILED
         else:
             new_status = JobStatus.RUNNING
+        if (
+            current_status == JobStatus.TO_RUN
+            and fail_count
+            and new_status != JobStatus.COMPLETED
+        ):
+            new_status = current_status
 
     return {
         "job_id": job_id,
@@ -993,6 +1003,7 @@ def _parallel_status_check(
                 job.error_message,
                 job_dir,
                 check_func,
+                job.fail_count or 0,
             )
             future_to_job[future] = job
 
@@ -1159,6 +1170,12 @@ def _sequential_status_check(
                 new_status = JobStatus.FAILED
             else:
                 new_status = JobStatus.RUNNING
+            if (
+                job.status == JobStatus.TO_RUN
+                and job.fail_count
+                and new_status != JobStatus.COMPLETED
+            ):
+                new_status = job.status
 
         status_changed = new_status != job.status
         if marker_blocked:

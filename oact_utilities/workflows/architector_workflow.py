@@ -1123,7 +1123,9 @@ class ArchitectorWorkflow:
     ):
         """Reset all failed jobs back to ready status for retry.
 
-        ``fail_count`` is unchanged: it was raised when the job failed.
+        ``fail_count`` was raised when the job failed, so it only changes here if
+        that failure was never counted (0 becomes 1). A ``to_run`` row with
+        ``fail_count > 0`` is how submission recognises a job to rerun.
 
         Args:
             max_fail_count: If specified, only reset jobs with fail_count < max_fail_count.
@@ -1140,6 +1142,7 @@ class ArchitectorWorkflow:
             query = f"""
                 UPDATE structures
                 SET status = ?,
+                    fail_count = MAX(COALESCE(fail_count, 0), 1),
                     error_message = NULL,
                     worker_id = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -1153,6 +1156,7 @@ class ArchitectorWorkflow:
             query = f"""
                 UPDATE structures
                 SET status = ?,
+                    fail_count = MAX(COALESCE(fail_count, 0), 1),
                     error_message = NULL,
                     worker_id = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -1166,7 +1170,9 @@ class ArchitectorWorkflow:
     def reset_timeout_jobs(self, max_fail_count: int | None = None):
         """Reset all timeout jobs back to ready status for retry.
 
-        ``fail_count`` is unchanged: it was raised when the job failed.
+        ``fail_count`` was raised when the job failed, so it only changes here if
+        that failure was never counted (0 becomes 1). A ``to_run`` row with
+        ``fail_count > 0`` is how submission recognises a job to rerun.
 
         Args:
             max_fail_count: If specified, only reset jobs with fail_count < max_fail_count.
@@ -1176,6 +1182,7 @@ class ArchitectorWorkflow:
             query = """
                 UPDATE structures
                 SET status = ?,
+                    fail_count = MAX(COALESCE(fail_count, 0), 1),
                     error_message = NULL,
                     worker_id = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -1188,6 +1195,7 @@ class ArchitectorWorkflow:
             query = """
                 UPDATE structures
                 SET status = ?,
+                    fail_count = MAX(COALESCE(fail_count, 0), 1),
                     error_message = NULL,
                     worker_id = NULL,
                     updated_at = CURRENT_TIMESTAMP

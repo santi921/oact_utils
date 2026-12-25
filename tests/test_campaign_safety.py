@@ -190,21 +190,75 @@ def test_fix_unlinked_spares_unsubmitted_and_honours_marker(
     assert _row(db, 2)[0] == "failed"
 
 
-def test_one_failure_counts_once_through_reset_cycles(db: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("parallel", [True, False])
+def test_reset_failed_job_reruns(db: Path, tmp_path: Path, parallel: bool) -> None:
     job_dir = tmp_path / "job_1"
     job_dir.mkdir()
     (job_dir / "orca.out").write_text("aborting the run\n")
+    (job_dir / "orca_metrics.json").write_text("{}")
+    (job_dir / "orca.gbw").write_text("orbitals")
+
+    def update(wf: ArchitectorWorkflow) -> None:
+        update_all_statuses(
+            wf, tmp_path, "job_{orig_index}", parallel_status_check=parallel
+        )
+
     with ArchitectorWorkflow(db) as wf:
+        wf._execute_with_retry("DELETE FROM structures WHERE id != 1")
+        wf._commit_with_retry()
         wf.mark_jobs_as_running([1], worker_id="A")
-        for _ in range(2):
-            update_all_statuses(wf, tmp_path, "job_{orig_index}")
-        assert _row(db, 1)[0::2] == ("failed", 1)
-        for _ in range(3):
+        for attempt in (1, 2):
+            update(wf)
+            assert _row(db, 1)[0::2] == ("failed", attempt)
             wf.reset_failed_jobs()
-            assert _row(db, 1)[0::2] == ("to_run", 1)
-            jobs = wf.get_jobs_by_status(JobStatus.TO_RUN, limit=1)
-            submit_jobs._skip_finished_on_disk(jobs, tmp_path, "job_{orig_index}", wf)
-            assert _row(db, 1)[0::2] == ("failed", 1)
+            update(wf)
+            assert _row(db, 1)[0::2] == ("to_run", attempt)
+
+            for dry_run in (True, False):
+                with patch.object(submit_jobs.subprocess, "run") as run:
+                    run.return_value.stdout = "ok"
+                    ids = submit_jobs.submit_batch(
+                        wf,
+                        tmp_path,
+                        batch_size=1,
+                        job_dir_pattern="job_{orig_index}",
+                        dry_run=dry_run,
+                    )
+                assert ids == [1]
+                assert (job_dir / "orca.out").exists() is dry_run
+
+            update(wf)
+            assert _row(db, 1)[0::2] == ("running", attempt)
+            archived = job_dir / f"failed_attempt_{attempt}"
+            assert (archived / "orca.out").read_text() == "aborting the run\n"
+            assert (job_dir / "orca.gbw").exists()
+            assert (job_dir / "orca.inp").exists()
+            (job_dir / "orca.out").write_text("aborting the run\n")
+        assert (job_dir / "failed_attempt_1" / "orca_metrics.json").exists()
+
+
+def test_reset_job_finished_on_disk_is_not_rerun(db: Path, tmp_path: Path) -> None:
+    job_dir = tmp_path / "job_1"
+    job_dir.mkdir()
+    (job_dir / "orca.out").write_text(DONE)
+    with ArchitectorWorkflow(db) as wf:
+        wf.update_status(1, JobStatus.FAILED)
+        wf.reset_failed_jobs()
+        jobs = [j for j in wf.get_jobs_by_status(JobStatus.TO_RUN) if j.id == 1]
+        assert not submit_jobs._skip_finished_on_disk(
+            jobs, tmp_path, "job_{orig_index}", wf
+        )
+    assert _row(db, 1)[0] == "completed"
+
+
+def test_reset_counts_a_failure_that_was_never_counted(db: Path) -> None:
+    with ArchitectorWorkflow(db) as wf:
+        wf.update_status(1, JobStatus.FAILED)
+        wf.update_status(2, JobStatus.TIMEOUT)
+        wf.reset_failed_jobs()
+        wf.reset_timeout_jobs()
+    assert _row(db, 1)[0::2] == ("to_run", 1)
+    assert _row(db, 2)[0::2] == ("to_run", 1)
 
 
 @pytest.mark.parametrize("parallel", [True, False])

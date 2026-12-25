@@ -440,9 +440,9 @@ def test_reset_timeout_jobs(tmp_path):
         assert len(timeout) == 0
         assert len(to_run) == 2
 
-        # A reset is not a failure: fail_count is unchanged
+        # A reset adds no failure, but an uncounted one becomes 1
         jobs = workflow.get_jobs_by_status(JobStatus.TO_RUN)
-        assert jobs[0].fail_count == 0
+        assert jobs[0].fail_count == 1  # never counted before the reset
         assert jobs[1].fail_count == 2
 
 
@@ -869,7 +869,7 @@ def test_reset_missing_jobs(tmp_path):
         reset_indices = sorted(j.orig_index for j in to_run)
         assert reset_indices == [1, 2]
 
-        # A reset is not a failure: fail_count is unchanged
+        # A reset adds no failure, but an uncounted one becomes 1
         for job in to_run:
             if job.orig_index == 1:
                 assert job.fail_count == 1

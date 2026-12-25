@@ -151,6 +151,7 @@ def test_failure_reason_comes_from_preopt_status(tmp_path: Path) -> None:
     assert _probe_unlinked_job(job, hours_cutoff=24) == (True, -1, expected)
 
     rec = _record()
+    rec.fail_count = 0
     rec.job_dir = str(job)
     wf = MagicMock()
     assert _skip_finished_on_disk([rec], tmp_path, "job_{orig_index}", wf) == []

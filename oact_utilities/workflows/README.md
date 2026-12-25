@@ -786,7 +786,8 @@ Jobs with timing data: 250
 
 The workflow tracks how many times each job has failed with the `fail_count` column:
 
-- **Automatic increment**: `fail_count` goes up once when a job fails or times out. Resets, orphan recovery and marker skips leave it alone
+- **Automatic increment**: `fail_count` goes up once when a job fails or times out. Resets, orphan recovery and marker skips leave it alone, except that resetting a failure that was never counted sets it to 1
+- **Reruns**: a reset job really runs again on the next submit. Its old output moves to `failed_attempt_<N>/` inside the job directory. Output that finished normally still marks the job completed, and a `.do_not_rerun.json` marker still blocks it
 - **Retry limits**: Use `--max-retries N` to skip jobs that have failed N+ times
 - **Submission filtering**: Use `--max-fail-count N` to avoid resubmitting chronic failures
 - **Size stratification**: Use `--max-atoms N` to submit only molecules with `natoms <= N`; over-cap jobs stay `TO_RUN` for a later, longer-wall-time batch
