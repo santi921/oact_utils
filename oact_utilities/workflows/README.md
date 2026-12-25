@@ -257,10 +257,10 @@ python -m oact_utilities.workflows.dashboard workflow.db --show-failed
 # Show timeout jobs (stuck for 6+ hours)
 python -m oact_utilities.workflows.dashboard workflow.db --show-timeout
 
-# Reset failed jobs to retry (increments fail_count)
+# Reset failed jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
-# Reset timeout jobs to retry (increments fail_count)
+# Reset timeout jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-timeout
 
 # Reset both failed and timeout jobs together
@@ -525,10 +525,10 @@ with ArchitectorWorkflow("workflow.db") as workflow:
     # Bulk update
     workflow.update_status_bulk([1, 2, 3], JobStatus.RUNNING)
 
-    # Reset failed jobs (increments fail_count)
+    # Reset failed jobs
     workflow.reset_failed_jobs()
 
-    # Reset timeout jobs (increments fail_count)
+    # Reset timeout jobs
     workflow.reset_timeout_jobs()
 
     # Reset both failed and timeout jobs together
@@ -763,7 +763,7 @@ Jobs with timing data: 250
    # View timeout jobs (stuck for 6+ hours)
    python -m oact_utilities.workflows.dashboard workflow.db --show-timeout
 
-   # Reset failed jobs for retry (increments fail_count)
+   # Reset failed jobs for retry
    python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
    # Reset timeout jobs for retry with longer time limit
@@ -786,7 +786,9 @@ Jobs with timing data: 250
 
 The workflow tracks how many times each job has failed with the `fail_count` column:
 
-- **Automatic increment**: When `reset_failed_jobs()` is called, `fail_count` is incremented
+- **Automatic increment**: `fail_count` goes up once when a running job fails or times out. Resets, orphan recovery, `.do_not_rerun.json` markers and jobs that are only waiting in the queue do not raise it. One exception: resetting a failed job whose failure was never counted sets it to 1
+- **Reruns**: a reset job really runs again on the next submit. Its old results, including `orca.gbw` and Sella `step_*` folders, move to `failed_attempt_<N>/` inside the job directory, so ORCA starts from scratch. Delete those folders if you need the space; `clean --clean-all` leaves them alone. Output that finished normally still marks the job completed, and a `.do_not_rerun.json` marker still blocks it
+- **Check that timed-out jobs have really stopped before resetting them**: `timeout` only means the output has not changed for `--hours-cutoff` hours (default 24). If the job is still running, a reset plus submit starts a second copy in the same directory and moves the first one's live output into `failed_attempt_<N>/`, where its result is never picked up. Check `squeue`, `qstat` or `flux jobs` first, or raise `--hours-cutoff` for slow jobs
 - **Retry limits**: Use `--max-retries N` to skip jobs that have failed N+ times
 - **Submission filtering**: Use `--max-fail-count N` to avoid resubmitting chronic failures
 - **Size stratification**: Use `--max-atoms N` to submit only molecules with `natoms <= N`; over-cap jobs stay `TO_RUN` for a later, longer-wall-time batch

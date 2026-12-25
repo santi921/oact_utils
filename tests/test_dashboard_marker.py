@@ -4,8 +4,7 @@ Covers:
 - Basic TO_RUN + marker -> FAILED transition with correct error_message.
 - CAS guard: concurrent writer flipping the row to FAILED does not cause
   dashboard's marker update to double-bump fail_count.
-- Idempotent re-run: a second --update on an already-FAILED marker row
-  does not re-increment fail_count.
+- A marker never raises fail_count, however often --update runs.
 - Single-commit invariant: marker-blocked rows and normal transitions
   share one _commit_with_retry call per update_all_statuses invocation.
 """
@@ -68,7 +67,7 @@ def test_marker_update_transitions_to_failed(marker_workflow):
         ).fetchone()
 
     assert row[0] == "failed"
-    assert row[1] == 1
+    assert row[1] == 0  # a marker is not a new failure
     # Marker fingerprint: prefixed with MARKER_ERROR_MESSAGE and appended
     # with the failure_reason from the marker JSON. Downstream filters
     # match with LIKE 'Blocked by .do_not_rerun.json marker%'.
@@ -87,8 +86,7 @@ def test_marker_update_is_idempotent(marker_workflow):
             "SELECT fail_count FROM structures WHERE id = 1"
         ).fetchone()
 
-    # Second run finds row already FAILED and no-ops via snapshot guard.
-    assert row[0] == 1
+    assert row[0] == 0
 
 
 def test_marker_update_cas_prevents_double_increment(marker_workflow, monkeypatch):

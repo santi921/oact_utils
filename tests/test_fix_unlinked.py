@@ -165,7 +165,7 @@ class TestFixUnlinkedJobs:
         assert result["reset"] == 1
         job = _get_job(db_path, 1)
         assert job["status"] == "to_run"
-        assert job["fail_count"] == 2  # incremented
+        assert job["fail_count"] == 1  # already counted when it failed
 
     def test_excludes_running_jobs(self, tmp_path: Path):
         """Running jobs with NULL job_dir are skipped entirely."""
@@ -356,4 +356,4 @@ class TestFixUnlinkedJobs:
         assert result["reset"] == 1
         job = _get_job(db_path, 1)
         assert job["status"] == "to_run"
-        assert job["fail_count"] == 1
+        assert job["fail_count"] == 0

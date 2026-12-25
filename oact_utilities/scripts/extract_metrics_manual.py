@@ -40,6 +40,7 @@ from oact_utilities.utils.analysis import (
 )
 from oact_utilities.utils.status import pull_log_file
 from oact_utilities.workflows.census import _parse_shard
+from oact_utilities.workflows.job_dir_patterns import ATTEMPT_DIR_PREFIX
 
 try:
     from qtaim_gen.source.core.parse_orca import (
@@ -64,7 +65,8 @@ def _find_job_dirs(root: Path, recursive: bool) -> list[Path]:
         return sorted(d for d in root.iterdir() if d.is_dir() and _has_orca_output(d))
 
     results: list[Path] = []
-    for dirpath, _dirnames, _filenames in os.walk(root):
+    for dirpath, dirnames, _filenames in os.walk(root):
+        dirnames[:] = [n for n in dirnames if not n.startswith(ATTEMPT_DIR_PREFIX)]
         d = Path(dirpath)
         if _has_orca_output(d):
             results.append(d)

@@ -1750,10 +1750,10 @@ class TestSkipFinishedOnDisk:
             result = _skip_finished_on_disk(jobs, root_dir, "job_{orig_index}", wf)
             assert len(result) == 2
 
-            # DB should be updated to FAILED with fail_count incremented
+            # DB should be updated to FAILED; the count belongs to the running job
             failed = wf.get_jobs_by_status(JobStatus.FAILED)
             assert len(failed) == 1
-            assert failed[0].fail_count == 1
+            assert failed[0].fail_count == 0
             assert failed[0].error_message is not None
 
     def test_no_output_file_passes_through(self, tmp_path):

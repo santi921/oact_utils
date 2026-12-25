@@ -7,6 +7,8 @@ import socket
 from collections import OrderedDict
 
 DEFAULT_JOB_DIR_PATTERN = "job_{orig_index}"
+# Subdirectory of a job directory holding the results of an earlier attempt.
+ATTEMPT_DIR_PREFIX = "failed_attempt_"
 _JOB_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 

@@ -64,6 +64,7 @@ from .clean import (
     is_marker_blocked,
 )
 from .job_dir_patterns import (
+    ATTEMPT_DIR_PREFIX,
     DEFAULT_JOB_DIR_PATTERN,
     apply_job_dir_prefix,
     render_job_dir_pattern,
@@ -382,6 +383,45 @@ def _purge_failed_job_inline(
         print(f"  purge error ({Path(job_dir).name}): {e}")
 
 
+_ATTEMPT_FILE_PATTERNS = (
+    "*.out",
+    "*.out.gz",
+    "*.logs",
+    "*.err",
+    "*.engrad",
+    "*.engrad.gz",
+    "sella_status.txt",
+    "sella.log",
+    "sella_driver.log",
+    "opt.traj",
+    "orca_metrics.json",
+    "generator_metrics.json",
+    STATUS_FILE,
+)
+# Moved along with old results. ORCA auto-reads orca.gbw, and a truncated one
+# (killed job, full disk) crashes every rerun.
+_ATTEMPT_RESTART_PATTERNS = ("orca.gbw", "orca.ges", "step_[0-9]*")
+
+
+def _archive_previous_attempt(job_dir: Path) -> None:
+    """Move results of an earlier attempt to ``failed_attempt_<N>/`` in ``job_dir``.
+
+    A rerun waiting in the queue would otherwise be graded on the old output.
+    Does nothing when the directory holds no results.
+    """
+    old = {f for p in _ATTEMPT_FILE_PATTERNS for f in job_dir.glob(p)}
+    if not old:
+        return
+    old.update(f for p in _ATTEMPT_RESTART_PATTERNS for f in job_dir.glob(p))
+    n = 1
+    while (job_dir / f"{ATTEMPT_DIR_PREFIX}{n}").exists():
+        n += 1
+    dest = job_dir / f"{ATTEMPT_DIR_PREFIX}{n}"
+    dest.mkdir()
+    for f in old:
+        f.rename(dest / f.name)
+
+
 def prepare_job_directory(
     job_record,
     root_dir: Path,
@@ -391,6 +431,7 @@ def prepare_job_directory(
     setup_func: Callable | None = None,
     return_full_path: bool = True,
     force_root_dir: bool = False,
+    archive_previous: bool = False,
 ) -> Path:
     """Create a job directory and prepare ORCA input files.
 
@@ -407,6 +448,8 @@ def prepare_job_directory(
         force_root_dir: If True, always construct job_dir from root_dir
             instead of using the path stored in the database. Useful when
             the database has been moved to a different location.
+        archive_previous: If True, move results of an earlier attempt to
+            ``failed_attempt_<N>/`` before writing new inputs.
 
     Returns:
         Path to the created job directory.
@@ -422,6 +465,8 @@ def prepare_job_directory(
         job_dir = root_dir / job_dir_name
 
     job_dir.mkdir(parents=True, exist_ok=True)
+    if archive_previous:
+        _archive_previous_attempt(job_dir)
 
     # Merge with defaults
     config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
@@ -919,7 +964,6 @@ def _filter_marker_jobs(
         workflow.update_status_bulk(
             skip_ids,
             JobStatus.FAILED,
-            increment_fail_count=True,
             error_message=MARKER_ERROR_MESSAGE,
             only_if_status=JobStatus.TO_RUN,
         )
@@ -940,7 +984,8 @@ def _skip_finished_on_disk(
 
     Checks each candidate job's output directory before submission. Jobs
     found completed are auto-updated to COMPLETED in the DB. Jobs found
-    failed are auto-updated to FAILED. This prevents re-submitting jobs
+    failed are auto-updated to FAILED, unless ``fail_count > 0``: those were
+    reset after a counted failure and are resubmitted. This prevents re-submitting jobs
     whose results would be overwritten by prepare_job_directory().
 
     Uses the same dual-lookup pattern as _filter_marker_jobs: tries
@@ -989,6 +1034,9 @@ def _skip_finished_on_disk(
 
         if status == 1:
             completed_ids.append(job.id)
+        elif status == -1 and job.fail_count:
+            # Reset after a counted failure: rerun it.
+            clean_jobs.append(job)
         elif status == -1:
             failed_ids.append(job.id)
             preopt_reason = preopt_failure(job_dir)
@@ -1026,7 +1074,6 @@ def _skip_finished_on_disk(
                 jid,
                 JobStatus.FAILED,
                 error_message=error_msg,
-                increment_fail_count=True,
                 only_if_status=JobStatus.TO_RUN,
             )
         print(
@@ -2699,6 +2746,7 @@ def submit_batch_parsl(
                 n_cores=n_cores,
                 setup_func=setup_func,
                 force_root_dir=reroot,
+                archive_previous=not dry_run,
             )
             # Collect for batch commit instead of per-job commit
             if not dry_run:
@@ -3072,6 +3120,7 @@ def submit_batch_parsl(
                             "job_id": job_id,
                             "status": JobStatus.TIMEOUT,
                             "error_message": result.get("error"),
+                            "increment_fail_count": True,
                         }
                     )
                     failed_ids.append(job_id)
@@ -3399,6 +3448,7 @@ def submit_batch(
                 n_cores=n_cores,
                 setup_func=setup_func,
                 force_root_dir=reroot,
+                archive_previous=not dry_run,
             )
 
             # Collect for batch commit (avoids per-job lock contention)
