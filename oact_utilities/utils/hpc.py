@@ -2,6 +2,7 @@ import os
 import socket
 
 _MPI_SESSION_PREFIXES = ("PBS_", "PMI_", "PMIX_", "PRTE_", "OMPI_COMM_WORLD_")
+_MPI_TUNING_PREFIXES = ("PMIX_MCA_", "PRTE_MCA_")
 _MPI_SESSION_KEYS = ("OMPI_MCA_ess", "OMPI_MCA_orte_hnp_uri", "OMPI_MCA_pmix")
 
 
@@ -9,7 +10,7 @@ def isolate_nested_mpi_env(env: dict[str, str]) -> dict[str, str]:
     """Return a copy of ``env`` that confines ORCA's own mpirun to this node.
 
     ORCA starts a nested OpenMPI job inside a Parsl worker. Inherited MPI session
-    and PBS variables are always removed. SLURM variables are removed only when
+    and PBS variables are always removed (``PMIX_MCA_*``/``PRTE_MCA_*`` tuning stays). SLURM variables are removed only when
     they would mislead mpirun: a multi-node allocation, or an ``srun``/Parsl step
     advertising a single task (mpirun then sees one slot). Other single-node
     SLURM jobs keep them, because mpirun takes its slot count from there.
@@ -23,7 +24,8 @@ def isolate_nested_mpi_env(env: dict[str, str]) -> dict[str, str]:
     out = {
         k: v
         for k, v in env.items()
-        if not k.startswith(_MPI_SESSION_PREFIXES) and k not in _MPI_SESSION_KEYS
+        if k.startswith(_MPI_TUNING_PREFIXES)
+        or not (k.startswith(_MPI_SESSION_PREFIXES) or k in _MPI_SESSION_KEYS)
     }
     out["OMPI_MCA_orte_default_hostfile"] = "/dev/null"
 

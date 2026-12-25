@@ -1258,6 +1258,39 @@ class TestOrcaJobWrapperEnv:
         assert "KMP_AFFINITY" not in env_dump
         assert "OMP_NUM_THREADS=1" in env_dump
 
+    def test_pbs_worker_without_login_path_finds_mpirun(self, tmp_path, monkeypatch):
+        """pbsdsh may start workers without the main script's PATH."""
+        from oact_utilities.workflows.submit_jobs import (
+            _pbs_env_prepend,
+            orca_job_wrapper,
+        )
+
+        for name, body in (
+            ("orca", 'mpirun; echo "LD=$LD_LIBRARY_PATH"'),
+            ("mpirun", "echo right-mpirun"),
+        ):
+            (tmp_path / name).mkdir()
+            exe = tmp_path / name / name
+            exe.write_text(f"#!/bin/sh\n{body}\n")
+            exe.chmod(0o755)
+        job_dir = tmp_path / "job"
+        job_dir.mkdir()
+        (job_dir / "orca.inp").write_text("! PM3\n")
+        orca = str(tmp_path / "orca" / "orca")
+        prepend = _pbs_env_prepend(
+            "env", "/conda", None, orca, str(tmp_path / "mpirun" / "mpirun")
+        )
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+
+        orca_job_wrapper.func(
+            1, str(job_dir), {"orca_path": orca}, 30, env_prepend=prepend
+        )
+
+        out = (job_dir / "orca.out").read_text()
+        assert "right-mpirun" in out
+        assert "LD=/conda/envs/env/lib" in out
+
     def test_multi_node_slurm_vars_do_not_reach_orca(self, tmp_path, monkeypatch):
         """ORCA's mpirun must not see the multi-node allocation."""
         from oact_utilities.workflows.submit_jobs import orca_job_wrapper

@@ -1214,6 +1214,7 @@ if PARSL_AVAILABLE:
         job_dir: str,
         orca_config: dict,
         timeout_seconds: int = 7200,
+        env_prepend: dict | None = None,
     ) -> dict:
         """Execute ORCA (or Sella) job within Parsl worker.
 
@@ -1239,6 +1240,8 @@ if PARSL_AVAILABLE:
             job_dir: Absolute path to job directory
             orca_config: ORCA configuration dictionary
             timeout_seconds: Job timeout in seconds (default: 7200 = 2 hours).
+            env_prepend: Colon-separated values put in front of the named
+                variables (see ``_pbs_env_prepend``).
 
         Returns:
             Dict with job_id, status, metrics
@@ -1362,6 +1365,8 @@ if PARSL_AVAILABLE:
         # are running -- silently corrupting results.
         # DO NOT REMOVE -- see docs/plans/2026-03-16-feat-multi-node-slurm-parsl-support-plan.md
         env = isolate_nested_mpi_env(env)
+        for key, value in (env_prepend or {}).items():
+            env[key] = f"{value}:{env[key]}" if env.get(key) else value
 
         start_time = time.time()
 
@@ -1586,6 +1591,26 @@ def _build_parsl_worker_init(
         "export JAX_PLATFORMS=cpu\n"
         "export OMP_NUM_THREADS=1\n"
     )
+
+
+def _pbs_env_prepend(
+    conda_env: str,
+    conda_base: str,
+    ld_library_path: str | None = None,
+    orca_path: str | None = None,
+    mpirun_path: str | None = None,
+) -> dict[str, str]:
+    """PATH and LD_LIBRARY_PATH entries each PBS worker must set itself.
+
+    ``worker_init`` runs only in the main PBS script. ``pbsdsh`` may start the
+    workers without that environment, so ORCA would not find its mpirun.
+    """
+    binaries = [mpirun_path or shutil.which("mpirun"), orca_path, sys.executable]
+    dirs = [os.path.dirname(b) for b in binaries if b and os.path.isabs(b)]
+    return {
+        "PATH": ":".join(dict.fromkeys(dirs)),
+        "LD_LIBRARY_PATH": ld_library_path or f"{conda_base}/envs/{conda_env}/lib",
+    }
 
 
 def _build_parsl_sandia_worker_init(
@@ -2946,6 +2971,12 @@ def submit_batch_parsl(
         print(f"Reset {len(submitted_ids)} jobs back to TO_RUN")
         return submitted_ids
 
+    env_prepend = None
+    if scheduler.lower() == "pbspro":
+        env_prepend = _pbs_env_prepend(
+            conda_env, conda_base, ld_library_path, config.get("orca_path"), mpirun_path
+        )
+
     # Submit futures
     print(f"\nSubmitting {len(jobs_to_submit)} jobs to Parsl...")
     futures = []
@@ -2966,6 +2997,7 @@ def submit_batch_parsl(
             job_dir=str(job_dir_abs),
             orca_config=dict(config),
             timeout_seconds=timeout_seconds,
+            env_prepend=env_prepend,
         )
         task_map_rows.append(f"{future.tid}\t{job.id}\t{job_dir_abs}\n")
         futures.append((job.id, str(job_dir_abs), future))

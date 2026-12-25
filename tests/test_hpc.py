@@ -67,11 +67,13 @@ def test_isolate_mpi_env_strips_pbs_and_mpi_session():
             "PBS_JOBID": "1.pbs",
             "PMI_RANK": "0",
             "PMIX_SERVER_URI2": "x",
+            "PMIX_MCA_gds": "hash",
             "OMPI_COMM_WORLD_RANK": "0",
             "OMPI_MCA_ess": "pmi",
             "OMPI_MCA_btl": "self,tcp",
         }
     )
+    assert out.pop("PMIX_MCA_gds") == "hash"
     assert not [k for k in out if k.startswith(("PBS_", "PMI", "OMPI_COMM"))]
     assert "OMPI_MCA_ess" not in out
     assert out["OMPI_MCA_btl"] == "self,tcp"
