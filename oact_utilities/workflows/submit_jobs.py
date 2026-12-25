@@ -921,6 +921,7 @@ def _filter_marker_jobs(
             JobStatus.FAILED,
             increment_fail_count=True,
             error_message=MARKER_ERROR_MESSAGE,
+            only_if_status=JobStatus.TO_RUN,
         )
         print(f"Skipped {len(skip_ids)} jobs due to .do_not_rerun.json marker")
 
@@ -1007,7 +1008,9 @@ def _skip_finished_on_disk(
 
     # Batch DB updates
     if completed_ids:
-        workflow.update_status_bulk(completed_ids, JobStatus.COMPLETED)
+        workflow.update_status_bulk(
+            completed_ids, JobStatus.COMPLETED, only_if_status=JobStatus.TO_RUN
+        )
         print(
             f"Skipped {len(completed_ids)} jobs already completed on disk "
             "(updated DB to COMPLETED)"
@@ -1024,6 +1027,7 @@ def _skip_finished_on_disk(
                 JobStatus.FAILED,
                 error_message=error_msg,
                 increment_fail_count=True,
+                only_if_status=JobStatus.TO_RUN,
             )
         print(
             f"Skipped {len(failed_ids)} jobs already failed on disk "
@@ -1031,6 +1035,28 @@ def _skip_finished_on_disk(
         )
 
     return clean_jobs
+
+
+def _keep_claimed(jobs: list, claimed_ids: list[int]) -> list:
+    """Drop jobs that another coordinator claimed first."""
+    claimed = set(claimed_ids)
+    kept = [j for j in jobs if j.id in claimed]
+    if len(kept) < len(jobs):
+        print(f"Skipped {len(jobs) - len(kept)} jobs claimed by another coordinator")
+    return kept
+
+
+def _release_claims(
+    workflow: ArchitectorWorkflow, job_ids: list[int], worker_id: str
+) -> None:
+    """Return jobs to TO_RUN, but only those still RUNNING under ``worker_id``."""
+    workflow.update_status_bulk(
+        job_ids,
+        JobStatus.TO_RUN,
+        worker_id=None,
+        only_if_status=JobStatus.RUNNING,
+        only_if_worker_ids=[worker_id],
+    )
 
 
 def filter_unsupported_preopt_elements(
@@ -2645,7 +2671,12 @@ def submit_batch_parsl(
     # Sets worker_id in the same UPDATE/commit for crash traceability.
     submitted_ids = [j.id for j in jobs_to_submit]
     if not dry_run:
-        workflow.mark_jobs_as_running(submitted_ids, worker_id=_scheduler_job_id)
+        submitted_ids = workflow.mark_jobs_as_running(
+            submitted_ids, worker_id=_scheduler_job_id
+        )
+        jobs_to_submit = _keep_claimed(jobs_to_submit, submitted_ids)
+        if not jobs_to_submit:
+            return []
         print(
             f"Claimed {len(submitted_ids)} jobs as RUNNING "
             f"(worker_id={_scheduler_job_id})"
@@ -2684,11 +2715,10 @@ def submit_batch_parsl(
 
     # Reset any jobs that failed during preparation back to TO_RUN
     if failed_prep_ids:
-        for jid in failed_prep_ids:
-            try:
-                workflow.update_status(jid, JobStatus.TO_RUN)
-            except Exception:
-                pass
+        try:
+            _release_claims(workflow, failed_prep_ids, _scheduler_job_id)
+        except Exception as e:
+            print(f"Warning: could not reset {len(failed_prep_ids)} jobs: {e}")
         jobs_to_submit = [j for j in jobs_to_submit if j.id not in set(failed_prep_ids)]
         submitted_ids = [j.id for j in jobs_to_submit]
         print(f"Reset {len(failed_prep_ids)} jobs back to TO_RUN due to prep failure")
@@ -2873,7 +2903,7 @@ def submit_batch_parsl(
         print(f"Failed to initialize Parsl: {e}")
         print("Check your conda environment and ORCA installation")
         # Reset claimed jobs back to TO_RUN since we can't run them
-        workflow.update_status_bulk(submitted_ids, JobStatus.TO_RUN, worker_id=None)
+        _release_claims(workflow, submitted_ids, _scheduler_job_id)
         print(f"Reset {len(submitted_ids)} claimed jobs back to TO_RUN")
         return []
 
@@ -2917,7 +2947,7 @@ def submit_batch_parsl(
         print("Shutdown requested during setup -- skipping submission")
         # Falls through to the finally block which resets orphans
         signal.signal(signal.SIGTERM, _original_sigterm)
-        workflow.update_status_bulk(submitted_ids, JobStatus.TO_RUN, worker_id=None)
+        _release_claims(workflow, submitted_ids, _scheduler_job_id)
         print(f"Reset {len(submitted_ids)} jobs back to TO_RUN")
         return submitted_ids
 
@@ -3155,14 +3185,12 @@ def submit_batch_parsl(
         orphaned_ids = [jid for jid in submitted_ids if jid not in resolved_ids]
         if orphaned_ids:
             try:
-                workflow.update_status_bulk(
-                    orphaned_ids, JobStatus.TO_RUN, worker_id=None
-                )
+                _release_claims(workflow, orphaned_ids, _scheduler_job_id)
             except Exception:
                 # Fallback: try individually if bulk fails
                 for jid in orphaned_ids:
                     try:
-                        workflow.update_status(jid, JobStatus.TO_RUN, worker_id=None)
+                        _release_claims(workflow, [jid], _scheduler_job_id)
                     except Exception:
                         pass
             print(f"Reset {len(orphaned_ids)} in-flight jobs back to TO_RUN")
@@ -3351,7 +3379,10 @@ def submit_batch(
     # concurrent submitters from grabbing the same jobs (TOCTOU fix).
     all_claimed_ids = [j.id for j in jobs_to_submit]
     if not dry_run:
-        workflow.mark_jobs_as_running(all_claimed_ids)
+        all_claimed_ids = workflow.mark_jobs_as_running(all_claimed_ids)
+        jobs_to_submit = _keep_claimed(jobs_to_submit, all_claimed_ids)
+        if not jobs_to_submit:
+            return []
         print(f"Claimed {len(all_claimed_ids)} jobs as RUNNING in database")
 
     submitted_ids = []
@@ -3474,7 +3505,9 @@ def submit_batch(
         if not_submitted:
             for jid in not_submitted:
                 try:
-                    workflow.update_status(jid, JobStatus.TO_RUN)
+                    workflow.update_status(
+                        jid, JobStatus.TO_RUN, only_if_status=JobStatus.RUNNING
+                    )
                 except Exception:
                     pass
             print(f"Reset {len(not_submitted)} unclaimed jobs back to TO_RUN")
