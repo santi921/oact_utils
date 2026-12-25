@@ -292,9 +292,7 @@ class ArchitectorWorkflow:
                     self._commit_with_retry()
                 except sqlite3.OperationalError as e:
                     if "duplicate column name" in str(e).lower():
-                        # Another process already added the column. End the open
-                        # BEGIN IMMEDIATE or this connection keeps the write lock.
-                        self.conn.rollback()
+                        pass  # Another process already added the column
                     else:
                         raise
 
@@ -542,7 +540,6 @@ class ArchitectorWorkflow:
         error_message: str | None = None,
         increment_fail_count: bool = False,
         worker_id: object = _SENTINEL,
-        only_if_status: JobStatus | None = None,
     ):
         """Update the status of a single job.
 
@@ -553,8 +550,6 @@ class ArchitectorWorkflow:
             increment_fail_count: If True, atomically increment fail_count by 1.
             worker_id: If provided, set worker_id to this value. Pass None to
                 clear it. Omit (default sentinel) to leave it unchanged.
-            only_if_status: If provided, only update when the job is currently
-                in this status.
         """
         set_clauses = ["status = ?", "updated_at = CURRENT_TIMESTAMP"]
         values: list = [new_status.value]
@@ -572,9 +567,6 @@ class ArchitectorWorkflow:
 
         query = f"UPDATE structures SET {', '.join(set_clauses)} WHERE id = ?"
         values.append(job_id)
-        if only_if_status is not None:
-            query += " AND status = ?"
-            values.append(only_if_status.value)
         self._execute_with_retry(query, tuple(values))
         self._commit_with_retry()
 
@@ -700,7 +692,6 @@ class ArchitectorWorkflow:
         error_message: str | None = None,
         worker_id: object = _SENTINEL,
         only_if_status: JobStatus | None = None,
-        only_if_worker_ids: list[str] | None = None,
     ):
         """Update status for multiple jobs at once.
 
@@ -714,9 +705,6 @@ class ArchitectorWorkflow:
             only_if_status: If provided, only update jobs currently in this
                 status. Use this when claiming jobs to prevent two concurrent
                 workers from double-assigning the same job.
-            only_if_worker_ids: If provided, only update jobs currently owned by
-                one of these scheduler jobs, so a row that another coordinator
-                has since claimed is left alone.
         """
         if not job_ids:
             return
@@ -740,10 +728,7 @@ class ArchitectorWorkflow:
         if only_if_status is not None:
             where += " AND status = ?"
         query = f"UPDATE structures SET {', '.join(set_clauses)} WHERE {where}"
-        extra: list = [only_if_status.value] if only_if_status is not None else []
-        if only_if_worker_ids is not None:
-            query += f" AND worker_id IN ({','.join('?' * len(only_if_worker_ids))})"
-            extra += only_if_worker_ids
+        extra = [only_if_status.value] if only_if_status is not None else []
         self._execute_with_retry(query, tuple(params + job_ids + extra))
         self._commit_with_retry()
 
@@ -989,55 +974,20 @@ class ArchitectorWorkflow:
             data.append({"status": status.value, "count": count, "percent": pct})
         return pd.DataFrame(data)
 
-    def mark_jobs_as_running(
-        self, job_ids: list[int], worker_id: str | None = None
-    ) -> list[int]:
-        """Atomically claim TO_RUN jobs as RUNNING.
-
-        Jobs another coordinator claimed first are left alone. Callers must only
-        run the returned IDs, or two coordinators will run in one job directory.
+    def mark_jobs_as_running(self, job_ids: list[int], worker_id: str | None = None):
+        """Mark jobs as running (e.g., after submission to HPC queue).
 
         Args:
             job_ids: List of job database IDs.
             worker_id: Optional scheduler job ID to associate with these jobs
                 (e.g., SLURM_JOB_ID or FLUX_JOB_ID). Used for crash recovery.
-
-        Returns:
-            The IDs this call claimed, in the order given.
         """
-        if not job_ids:
-            return []
-        placeholders = ",".join("?" * len(job_ids))
-        for attempt in range(self.max_retries):
-            try:
-                cur = self.conn.cursor()
-                cur.execute("BEGIN IMMEDIATE")
-                cur.execute(
-                    f"SELECT id FROM structures WHERE id IN ({placeholders}) "
-                    "AND status = ?",
-                    (*job_ids, JobStatus.TO_RUN.value),
-                )
-                claimed = {row["id"] for row in cur.fetchall()}
-                cur.execute(
-                    "UPDATE structures SET status = ?, worker_id = ?, "
-                    "updated_at = CURRENT_TIMESTAMP "
-                    f"WHERE id IN ({placeholders}) AND status = ?",
-                    (
-                        JobStatus.RUNNING.value,
-                        worker_id,
-                        *job_ids,
-                        JobStatus.TO_RUN.value,
-                    ),
-                )
-                self.conn.commit()
-                return [jid for jid in job_ids if jid in claimed]
-            except sqlite3.OperationalError as e:
-                self.conn.rollback()
-                if not self._is_retryable(e) or attempt == self.max_retries - 1:
-                    raise
-                delay = min(0.1 * (2**attempt), self.retry_delay_cap)
-                time.sleep(delay + random.uniform(0, delay * 0.2))
-        return []
+        self.update_status_bulk(
+            job_ids,
+            JobStatus.RUNNING,
+            worker_id=worker_id,
+            only_if_status=JobStatus.TO_RUN,
+        )
 
     def claim_jobs_for_submission(
         self,
@@ -1203,10 +1153,7 @@ class ArchitectorWorkflow:
         self._commit_with_retry()
 
     def make_jobs_failed_with_max_fail_count(self, max_fail_count: int):
-        """Mark to_run/timeout jobs as failed once they reach the maximum fail count.
-
-        Completed and running jobs are left alone.
-
+        """Mark jobs as failed if they have reached the maximum fail count.
         Args:
             max_fail_count: Maximum allowed fail count before marking as failed.
         """
@@ -1214,17 +1161,9 @@ class ArchitectorWorkflow:
             UPDATE structures
             SET status = ?,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE COALESCE(fail_count, 0) >= ? AND status IN (?, ?)
+            WHERE COALESCE(fail_count, 0) >= ?
         """
-        self._execute_with_retry(
-            query,
-            (
-                JobStatus.FAILED.value,
-                max_fail_count,
-                JobStatus.TO_RUN.value,
-                JobStatus.TIMEOUT.value,
-            ),
-        )
+        self._execute_with_retry(query, (JobStatus.FAILED.value, max_fail_count))
         self._commit_with_retry()
 
     def get_jobs_by_fail_count(self, min_fail_count: int = 1) -> list[JobRecord]:

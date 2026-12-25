@@ -250,8 +250,7 @@ def _resolve_job_dir(
 ) -> Path | None:
     """Resolve a job_dir DB value to a safe absolute path.
 
-    Returns None if the resolved path escapes root_dir, or is blank or root_dir
-    itself (purging that would wipe the whole campaign).
+    Returns None if the resolved path escapes root_dir.
 
     When ``reroot`` is True, the stored directory component is discarded and the
     path is rebuilt as ``root_dir / <basename>``. This recovers a corpus that was
@@ -261,8 +260,6 @@ def _resolve_job_dir(
     job_dir_pattern -- it is independent of the pattern/prefix used at submit
     time. Returns None if the basename is empty (e.g. a stored value of ``..``).
     """
-    if not job_dir_value.strip():
-        return None
     if reroot:
         name = Path(job_dir_value).name
         if not name:
@@ -274,8 +271,6 @@ def _resolve_job_dir(
             raw = root_dir / raw
     resolved = raw.resolve()
     root_resolved = root_dir.resolve()
-    if resolved == root_resolved:
-        return None
     try:
         resolved.relative_to(root_resolved)
     except ValueError:
@@ -739,11 +734,6 @@ def _purge_failed_job(
             f"{job_dir}: status changed to '{current_status}' (expected 'failed'), "
             f"skipping purge"
         )
-        return matched, bytes_freed, errors
-
-    # A stale FAILED row must not destroy a job that finished on disk.
-    if check_job_termination(str(job_dir)) == 1:
-        errors.append(f"{job_dir}: completed on disk, skipping purge")
         return matched, bytes_freed, errors
 
     # Extract failure info from ORCA output before deletion

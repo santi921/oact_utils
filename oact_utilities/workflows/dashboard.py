@@ -1370,8 +1370,6 @@ def _probe_unlinked_job(
         return False, 0, None
 
     disk_status_code = check_job_termination(str(job_dir), hours_cutoff=hours_cutoff)
-    if disk_status_code != 1 and is_marker_blocked(job_dir):
-        return True, -1, MARKER_ERROR_MESSAGE
 
     error_msg = None
     preopt_reason = preopt_failure(str(job_dir)) if disk_status_code == -1 else None
@@ -1529,7 +1527,6 @@ def fix_unlinked_jobs(
 
     # Phase 1: Probe directories in parallel (pure I/O, no DB)
     # Build job_id -> (job, job_dir) mapping for the probe
-    never_submitted = {j.id for j in unlinked if j.status == JobStatus.TO_RUN}
     probe_items: list[tuple[int, Path, int, int | None]] = []
     for job in unlinked:
         job_dir_name = render_job_dir_pattern(
@@ -1590,11 +1587,6 @@ def fix_unlinked_jobs(
                     f"-> {job_dir.name} [{new_status.value}]"
                 )
         else:
-            # A to_run row without a directory was simply never submitted
-            if job_id in never_submitted:
-                counts["skipped"] += 1
-                continue
-
             # No directory found -- check max_retries before resetting
             if max_retries is not None and (fail_count or 0) >= max_retries:
                 counts["skipped"] += 1
@@ -1976,7 +1968,6 @@ def recover_orphaned_jobs(
         }
 
     orphans = [row for row in tracked if row["worker_id"] in dead_workers]
-    orphan_workers = {row["id"]: row["worker_id"] for row in orphans}
     print(
         f"Detected {len(dead_workers)} dead scheduler job(s) with "
         f"{len(orphans)} orphaned molecule(s)"
@@ -2071,21 +2062,13 @@ def recover_orphaned_jobs(
 
     # Step 5: Batch DB writes (minimizes commits on Lustre)
     if completed_ids:
-        workflow.update_status_bulk(
-            completed_ids,
-            JobStatus.COMPLETED,
-            worker_id=None,
-            only_if_status=JobStatus.RUNNING,
-            only_if_worker_ids=list(dead_workers),
-        )
-    # A killed allocation is not a failed calculation: fail_count stays put.
+        workflow.update_status_bulk(completed_ids, JobStatus.COMPLETED, worker_id=None)
     if reset_ids:
         workflow.update_status_bulk(
             reset_ids,
             JobStatus.TO_RUN,
             worker_id=None,
-            only_if_status=JobStatus.RUNNING,
-            only_if_worker_ids=list(dead_workers),
+            increment_fail_count=True,
         )
     # Failed jobs have per-job error messages so they can't use update_status_bulk.
     # Execute all UPDATEs first, then commit once to minimize Lustre fsync cost.
@@ -2093,15 +2076,8 @@ def recover_orphaned_jobs(
         workflow._execute_with_retry(
             "UPDATE structures SET status = ?, error_message = ?, "
             "fail_count = COALESCE(fail_count, 0) + 1, worker_id = NULL, "
-            "updated_at = CURRENT_TIMESTAMP "
-            "WHERE id = ? AND status = ? AND worker_id = ?",
-            (
-                JobStatus.FAILED.value,
-                error_msg,
-                job_id,
-                JobStatus.RUNNING.value,
-                orphan_workers[job_id],
-            ),
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (JobStatus.FAILED.value, error_msg, job_id),
         )
     if failed_updates:
         workflow._commit_with_retry()
