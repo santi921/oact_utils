@@ -6,6 +6,11 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
+from ase import Atoms
+from ase.units import Bohr
+
+from oact_utilities.core.orca.sella_runner import _seed_matches
 
 MINIMAL_ENGRAD = """\
 #
@@ -32,6 +37,8 @@ MINIMAL_ENGRAD = """\
    1     0.0000000    0.0000000    0.7000000
 """
 
+SEED_POSITIONS = np.array([[0, 0, -0.7], [0, 0, 0.7]]) * Bohr
+
 MINIMAL_ORCA_OUT = "ORCA TERMINATED NORMALLY\n"
 
 MINIMAL_ORCA_INP = """\
@@ -56,6 +63,8 @@ def _write_seed_files(job_dir: Path) -> None:
 def _make_mock_atoms():
     atoms = MagicMock()
     atoms.copy.return_value = MagicMock()
+    atoms.get_atomic_numbers.return_value = np.array([1, 1])
+    atoms.get_positions.return_value = SEED_POSITIONS
     atoms.get_forces.return_value = np.zeros((2, 3))
     return atoms
 
@@ -163,3 +172,38 @@ class TestSellaRunnerPreseed:
             )
 
         mock_opt.run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("symbols", "shift", "out", "expected"),
+    [
+        ("H2", 0.0, MINIMAL_ORCA_OUT, True),
+        ("H2", 1e-5, MINIMAL_ORCA_OUT, True),
+        ("H2", 0.05, MINIMAL_ORCA_OUT, False),
+        ("HO", 0.0, MINIMAL_ORCA_OUT, False),
+        ("H3", 0.0, MINIMAL_ORCA_OUT, False),
+        ("H2", 0.0, "aborting the run\n", False),
+    ],
+)
+def test_seed_only_used_for_same_finished_geometry(
+    tmp_path: Path, symbols: str, shift: float, out: str, expected: bool
+) -> None:
+    _write_seed_files(tmp_path)
+    (tmp_path / "orca.out").write_text(out)
+    atoms = Atoms(symbols)
+    atoms.positions[:2] = SEED_POSITIONS
+    atoms.positions[1, 2] += shift
+    result = _seed_matches(tmp_path / "orca.engrad", tmp_path / "orca.out", atoms)
+    assert result is expected
+
+
+def test_stale_sella_status_removed_before_run(tmp_path: Path) -> None:
+    _write_orca_inp(tmp_path)
+    status = tmp_path / "sella_status.txt"
+    status.write_text("status: CONVERGED\nsteps: 99\nfinal_fmax: 0.01\n")
+    with patch("sella.Sella", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            from oact_utilities.core.orca.sella_runner import run_sella_optimization
+
+            run_sella_optimization(tmp_path, 0, 1, "! PM3 EnGrad", "")
+    assert not status.exists()

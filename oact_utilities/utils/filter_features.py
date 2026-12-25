@@ -22,6 +22,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from oact_utilities.utils.architector import _xyz_coordinate_lines
+
 COVALENT_RADII: dict[str, float] = {
     "H": 0.32,
     "He": 0.46,
@@ -202,11 +204,8 @@ def categorical_features() -> set[str]:
 
 def parse_xyz(text: str) -> tuple[list[str], np.ndarray]:
     """Symbols and an (natoms, 3) array in Angstrom, from standard XYZ or a bare block."""
-    lines = [line for line in text.strip().splitlines() if line.strip()]
-    if lines and lines[0].split()[0].isdigit():
-        lines = lines[2:]
     symbols, coords = [], []
-    for line in lines:
+    for line in _xyz_coordinate_lines(text):
         parts = line.split()
         symbols.append(parts[0])
         coords.append([float(value) for value in parts[1:4]])

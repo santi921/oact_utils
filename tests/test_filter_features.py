@@ -211,3 +211,12 @@ class TestLigandComposition:
         """An empty group key would silently merge unrelated rows into one CV fold."""
         frame = _frame(NEPTUNYL, "Np", elements="Np;H")
         assert ligand_composition(frame).tolist() == ["(none)"]
+
+
+@pytest.mark.parametrize("comment", ["", "   ", "title", 'Lattice="1 0 0"'])
+def test_parse_xyz_keeps_metal_after_any_comment_line(comment: str) -> None:
+    from oact_utilities.utils.filter_features import parse_xyz
+
+    symbols, coords = parse_xyz(f"3\n{comment}\nU 0 0 0\nO 0 0 1.7\nO 0 0 -1.7\n")
+    assert symbols == ["U", "O", "O"]
+    assert coords.shape == (3, 3)

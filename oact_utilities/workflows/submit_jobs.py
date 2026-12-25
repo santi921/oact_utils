@@ -104,7 +104,7 @@ class OrcaConfig(TypedDict, total=False):
         mbis: Enable MBIS population analysis (default: False).
         optimizer: Optimizer engine: "orca" (native), "sella" (external ASE), or None (single-point).
         opt_level: ORCA optimization convergence level (only with optimizer="orca").
-        fmax: Sella force convergence threshold in Eh/Bohr (only with optimizer="sella").
+        fmax: Sella force convergence threshold in eV/Angstrom (only with optimizer="sella").
         max_opt_steps: Maximum Sella optimization steps (only with optimizer="sella", default: 100).
         save_all_steps: Save all ORCA output files per Sella step (only with optimizer="sella").
         orca_path: Path to ORCA executable (default: scheduler-specific).
@@ -3932,7 +3932,7 @@ def main():
         "--fmax",
         type=float,
         default=0.05,
-        help="Sella force convergence threshold in Eh/Bohr (only with --optimizer sella). Default: 0.05.",
+        help="Sella force convergence threshold in eV/Angstrom (only with --optimizer sella). Default: 0.05.",
     )
     orca_group.add_argument(
         "--max-opt-steps",
