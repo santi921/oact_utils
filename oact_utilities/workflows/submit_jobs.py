@@ -1250,6 +1250,8 @@ if PARSL_AVAILABLE:
         import time
         from pathlib import Path
 
+        from oact_utilities.utils.hpc import isolate_nested_mpi_env
+
         job_dir_path = Path(job_dir)
         optimizer = orca_config.get("optimizer")
 
@@ -1355,18 +1357,11 @@ if PARSL_AVAILABLE:
         env["OMPI_MCA_btl"] = "self,tcp"
 
         # Restrict ORCA's mpirun to the local node only.  In multi-node
-        # SLURM blocks, mpirun would otherwise read the SLURM hostfile and
+        # blocks, mpirun would otherwise read the scheduler's host list and
         # place processes on neighboring nodes where different ORCA instances
-        # are running -- silently corrupting results.  These env vars are
-        # set unconditionally: harmless on single-node / Flux, protective
-        # on multi-node SLURM.
+        # are running -- silently corrupting results.
         # DO NOT REMOVE -- see docs/plans/2026-03-16-feat-multi-node-slurm-parsl-support-plan.md
-        import socket
-
-        local_hostname = os.environ.get("SLURMD_NODENAME", socket.gethostname())
-        env["OMPI_MCA_orte_default_hostfile"] = "/dev/null"
-        env["SLURM_NODELIST"] = local_hostname
-        env["SLURM_NNODES"] = "1"
+        env = isolate_nested_mpi_env(env)
 
         start_time = time.time()
 
@@ -3615,6 +3610,12 @@ def main():
         help="Override LD_LIBRARY_PATH in generated job scripts",
     )
     parser.add_argument(
+        "--mpirun-path",
+        default=None,
+        help="Absolute path to the mpirun ORCA should use (Parsl mode, "
+        "--hpc-site default). Default: first mpirun on the coordinator's PATH",
+    )
+    parser.add_argument(
         "--hpc-site",
         choices=["default", "sandia", "drac", "perlmutter"],
         default="default",
@@ -4168,6 +4169,7 @@ def main():
             conda_env=args.conda_env,
             conda_base=args.conda_base,
             ld_library_path=args.ld_library_path,
+            mpirun_path=args.mpirun_path,
             dry_run=args.dry_run,
             max_fail_count=args.max_fail_count,
             max_atoms=args.max_atoms,
@@ -4181,6 +4183,7 @@ def main():
             init_blocks=args.init_blocks,
             min_blocks=args.min_blocks,
             walltime_hours=args.walltime_hours,
+            queue=args.queue,
             qos=args.qos,
             account=args.account,
             enable_monitoring=not args.no_parsl_monitoring,

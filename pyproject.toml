@@ -8,7 +8,7 @@ authors = [
 requires-python = ">=3.11"
 # quacc (core/orca) and spyrmsd (utils/analysis) are imported unguarded at
 # module level, so they are required runtime dependencies, not optional.
-dependencies = ["sella", "ase", "periodictable", "pandas", "parsl>=2024.1", "tqdm>=4.0", "quacc", "spyrmsd"]
+dependencies = ["sella", "ase", "periodictable", "pandas", "parsl[monitoring]>=2024.1", "tqdm>=4.0", "quacc", "spyrmsd"]
 
 [build-system]
 requires = ["setuptools>=61.0"]
