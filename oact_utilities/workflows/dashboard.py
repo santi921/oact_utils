@@ -878,10 +878,14 @@ def _check_single_job_status(
 
 def _commit_status_changes(
     workflow: ArchitectorWorkflow,
-    status_groups: dict[JobStatus, list[int]],
+    status_groups: dict[tuple[JobStatus, JobStatus], list[int]],
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]],
 ) -> None:
     """Persist status transitions + marker updates in one commit.
+
+    ``status_groups`` is keyed by ``(old_status, new_status)``. A move into
+    FAILED/TIMEOUT from any other status is a new failure and raises
+    ``fail_count``; FAILED <-> TIMEOUT is the same failure relabelled.
 
     ``marker_updates`` is keyed by ``(old_status, error_message, bump_fail_count)``
     and maps to the list of job ids sharing that treatment. Jobs with the
@@ -894,7 +898,16 @@ def _commit_status_changes(
     flipped the row to FAILED do not cause a second fail_count increment
     and do not clobber a fresher tag.
     """
-    additional: list[StatusGroupUpdate] = []
+    failures = (JobStatus.FAILED, JobStatus.TIMEOUT)
+    additional: list[StatusGroupUpdate] = [
+        {
+            "job_ids": ids,
+            "new_status": new,
+            "only_if_status": old,
+            "increment_fail_count": new in failures and old not in failures,
+        }
+        for (old, new), ids in status_groups.items()
+    ]
     for (old_status, error_msg, bump_fc), ids in marker_updates.items():
         if not ids:
             continue
@@ -908,7 +921,7 @@ def _commit_status_changes(
             entry["increment_fail_count"] = True
         additional.append(entry)
 
-    workflow.update_status_bulk_multi(status_groups, additional=additional or None)
+    workflow.update_status_bulk_multi({}, additional=additional or None)
 
     transitioned = sum(len(ids) for (_, _, bump), ids in marker_updates.items() if bump)
     refreshed = sum(
@@ -1014,7 +1027,7 @@ def _parallel_status_check(
     # ``_commit_status_changes`` can batch same-treatment jobs into one
     # bulk UPDATE per group. fail_count bumps only on a real status
     # transition; refreshes of stale tags are fingerprint-only.
-    status_groups: dict[JobStatus, list[int]] = {}
+    status_groups: dict[tuple[JobStatus, JobStatus], list[int]] = {}
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]] = {}
     for update in status_updates:
         status_changed = update["new_status"] != update["old_status"]
@@ -1037,7 +1050,9 @@ def _parallel_status_check(
                         f"{update['new_status'].value}{tag}"
                     )
         elif status_changed:
-            status_groups.setdefault(update["new_status"], []).append(update["job_id"])
+            status_groups.setdefault(
+                (update["old_status"], update["new_status"]), []
+            ).append(update["job_id"])
             updated_counts[update["new_status"]] += 1
 
             if verbose:
@@ -1106,7 +1121,7 @@ def _sequential_status_check(
     # Collect all status changes, then batch-write at the end.
     # See _parallel_status_check for the marker_updates grouping key:
     # (old_status, composed error_message, bump_fail_count).
-    status_groups: dict[JobStatus, list[int]] = {}
+    status_groups: dict[tuple[JobStatus, JobStatus], list[int]] = {}
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]] = {}
 
     for i, job in enumerate(jobs_iter):
@@ -1162,7 +1177,7 @@ def _sequential_status_check(
                         f"{job.status.value} -> {new_status.value}{tag}"
                     )
         elif status_changed:
-            status_groups.setdefault(new_status, []).append(job.id)
+            status_groups.setdefault((job.status, new_status), []).append(job.id)
             updated_counts[new_status] += 1
 
             if verbose:
@@ -1300,7 +1315,7 @@ def reset_missing_jobs(
     """Find jobs whose directories don't exist and reset them to TO_RUN.
 
     Scans jobs in the given statuses, checks if the expected job directory
-    exists on disk, and resets any missing ones. Increments fail_count.
+    exists on disk, and resets any missing ones. fail_count is unchanged.
 
     Args:
         workflow: ArchitectorWorkflow instance.
@@ -1335,7 +1350,6 @@ def reset_missing_jobs(
                 job.id,
                 JobStatus.TO_RUN,
                 error_message="Directory missing — reset by --reset-missing",
-                increment_fail_count=True,
             )
             reset_count += 1
 
@@ -1611,7 +1625,7 @@ def fix_unlinked_jobs(
                     None,
                     JobStatus.TO_RUN,
                     "No directory found -- reset by --fix-unlinked",
-                    True,  # increment_fail_count
+                    False,  # increment_fail_count
                 )
             )
             counts["reset"] += 1
@@ -2418,7 +2432,12 @@ def main():
 
     # Reset failed jobs if requested
     if args.reset_failed:
-        failed_jobs = workflow.get_jobs_by_status(JobStatus.FAILED)
+        reset_statuses = [JobStatus.FAILED]
+        if args.include_timeout_in_reset:
+            reset_statuses.append(JobStatus.TIMEOUT)
+        failed_jobs = workflow.get_jobs_by_status(
+            reset_statuses, include_geometry=False
+        )
         if args.max_retries is not None:
             eligible = [j for j in failed_jobs if j.fail_count < args.max_retries]
             skipped = len(failed_jobs) - len(eligible)

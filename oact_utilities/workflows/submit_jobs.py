@@ -919,7 +919,6 @@ def _filter_marker_jobs(
         workflow.update_status_bulk(
             skip_ids,
             JobStatus.FAILED,
-            increment_fail_count=True,
             error_message=MARKER_ERROR_MESSAGE,
             only_if_status=JobStatus.TO_RUN,
         )
@@ -1018,6 +1017,7 @@ def _skip_finished_on_disk(
 
     if failed_ids:
         # Failed jobs need per-job error messages for the ones we extracted
+        never_counted = {j.id for j in jobs if not j.fail_count}
         for jid in failed_ids:
             error_msg = failed_errors.get(
                 jid, "Failed on disk (detected at submission)"
@@ -1026,7 +1026,8 @@ def _skip_finished_on_disk(
                 jid,
                 JobStatus.FAILED,
                 error_message=error_msg,
-                increment_fail_count=True,
+                # Old output of a reset job is not a new failure.
+                increment_fail_count=jid in never_counted,
                 only_if_status=JobStatus.TO_RUN,
             )
         print(
@@ -3072,6 +3073,7 @@ def submit_batch_parsl(
                             "job_id": job_id,
                             "status": JobStatus.TIMEOUT,
                             "error_message": result.get("error"),
+                            "increment_fail_count": True,
                         }
                     )
                     failed_ids.append(job_id)

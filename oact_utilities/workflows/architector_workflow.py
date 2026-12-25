@@ -1123,7 +1123,7 @@ class ArchitectorWorkflow:
     ):
         """Reset all failed jobs back to ready status for retry.
 
-        Increments the fail_count for each job being reset.
+        ``fail_count`` is unchanged: it was raised when the job failed.
 
         Args:
             max_fail_count: If specified, only reset jobs with fail_count < max_fail_count.
@@ -1142,7 +1142,6 @@ class ArchitectorWorkflow:
                 SET status = ?,
                     error_message = NULL,
                     worker_id = NULL,
-                    fail_count = COALESCE(fail_count, 0) + 1,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE status IN ({placeholders}) AND COALESCE(fail_count, 0) < ?
             """
@@ -1156,7 +1155,6 @@ class ArchitectorWorkflow:
                 SET status = ?,
                     error_message = NULL,
                     worker_id = NULL,
-                    fail_count = COALESCE(fail_count, 0) + 1,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE status IN ({placeholders})
             """
@@ -1168,7 +1166,7 @@ class ArchitectorWorkflow:
     def reset_timeout_jobs(self, max_fail_count: int | None = None):
         """Reset all timeout jobs back to ready status for retry.
 
-        Increments the fail_count for each job being reset.
+        ``fail_count`` is unchanged: it was raised when the job failed.
 
         Args:
             max_fail_count: If specified, only reset jobs with fail_count < max_fail_count.
@@ -1180,7 +1178,6 @@ class ArchitectorWorkflow:
                 SET status = ?,
                     error_message = NULL,
                     worker_id = NULL,
-                    fail_count = COALESCE(fail_count, 0) + 1,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE status = ? AND COALESCE(fail_count, 0) < ?
             """
@@ -1193,7 +1190,6 @@ class ArchitectorWorkflow:
                 SET status = ?,
                     error_message = NULL,
                     worker_id = NULL,
-                    fail_count = COALESCE(fail_count, 0) + 1,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE status = ?
             """

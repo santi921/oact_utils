@@ -261,10 +261,10 @@ python -m oact_utilities.workflows.dashboard workflow.db --show-failed
 # Show timeout jobs
 python -m oact_utilities.workflows.dashboard workflow.db --show-timeout
 
-# Reset failed jobs to retry (increments fail_count)
+# Reset failed jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
-# Reset timeout jobs to retry (increments fail_count)
+# Reset timeout jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-timeout
 
 # Reset both failed and timeout jobs together

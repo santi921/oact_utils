@@ -295,7 +295,7 @@ SQLite table `structures` with WAL mode for concurrent access:
 | `preopt_method` / `preopt_converged` | TEXT / INTEGER | Pre-optimizer (`gxtb`/`mlip`) and whether it reached `--preopt-fmax`; NULL without `--preopt` |
 | `preopt_fmax` / `preopt_energy_ev` / `preopt_rmsd` / `preopt_seconds` | REAL | Measured fmax (eV/Angstrom), pre-opt energy (eV, not DFT), RMSD from input (Angstrom), wall time (s) |
 | `error_message` | TEXT       | Error message if failed                                                                           |
-| `fail_count`    | INTEGER    | Retry counter (incremented on reset)                                                              |
+| `fail_count`    | INTEGER    | Failures + timeouts (not raised on reset)                                                              |
 | `worker_id`     | TEXT       | Scheduler job ID owning this molecule (SLURM/Flux ID), used for crash recovery                    |
 
 **Performance notes:** Always use `include_geometry=False` or `_LIGHT_COLS` when you don't need XYZ coordinates. Push `LIMIT` into SQL, never slice in Python.
@@ -506,8 +506,8 @@ python -m oact_utilities.workflows.dashboard <db> [options]
 --backfill-basis             # Fill NULL n_basis from `elements` (pre-n_basis databases)
 
 # Status management
---reset-failed               # Reset failed -> TO_RUN (increments fail_count)
---reset-timeout              # Reset timeout -> TO_RUN (increments fail_count)
+--reset-failed               # Reset failed -> TO_RUN
+--reset-timeout              # Reset timeout -> TO_RUN
 --reset-missing <job_dir>    # Reset jobs with missing directories -> TO_RUN
 --fix-unlinked <job_dir>     # Repair NULL job_dir: auto-link directories or reset to TO_RUN
 --include-timeout-in-reset   # Reset both failed and timeout
@@ -848,7 +848,7 @@ python -m oact_utilities.workflows.dashboard workflow.db --show-failed
 # Show jobs that keep failing
 python -m oact_utilities.workflows.dashboard workflow.db --show-chronic-failures 3
 
-# Reset failed jobs to retry (increments fail_count)
+# Reset failed jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
 # Reset with retry limit (skip chronic failures)

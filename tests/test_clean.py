@@ -623,7 +623,7 @@ class TestSubmitGuard:
             updated = wf.get_jobs_by_status(JobStatus.FAILED, include_geometry=False)
             assert len(updated) == 1
             assert updated[0].orig_index == 1
-            assert updated[0].fail_count == 1
+            assert updated[0].fail_count == 0  # a marker is not a failure
 
 
 # ---------------------------------------------------------------------------

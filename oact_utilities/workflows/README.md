@@ -257,10 +257,10 @@ python -m oact_utilities.workflows.dashboard workflow.db --show-failed
 # Show timeout jobs (stuck for 6+ hours)
 python -m oact_utilities.workflows.dashboard workflow.db --show-timeout
 
-# Reset failed jobs to retry (increments fail_count)
+# Reset failed jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
-# Reset timeout jobs to retry (increments fail_count)
+# Reset timeout jobs to retry
 python -m oact_utilities.workflows.dashboard workflow.db --reset-timeout
 
 # Reset both failed and timeout jobs together
@@ -525,10 +525,10 @@ with ArchitectorWorkflow("workflow.db") as workflow:
     # Bulk update
     workflow.update_status_bulk([1, 2, 3], JobStatus.RUNNING)
 
-    # Reset failed jobs (increments fail_count)
+    # Reset failed jobs
     workflow.reset_failed_jobs()
 
-    # Reset timeout jobs (increments fail_count)
+    # Reset timeout jobs
     workflow.reset_timeout_jobs()
 
     # Reset both failed and timeout jobs together
@@ -763,7 +763,7 @@ Jobs with timing data: 250
    # View timeout jobs (stuck for 6+ hours)
    python -m oact_utilities.workflows.dashboard workflow.db --show-timeout
 
-   # Reset failed jobs for retry (increments fail_count)
+   # Reset failed jobs for retry
    python -m oact_utilities.workflows.dashboard workflow.db --reset-failed
 
    # Reset timeout jobs for retry with longer time limit
@@ -786,7 +786,7 @@ Jobs with timing data: 250
 
 The workflow tracks how many times each job has failed with the `fail_count` column:
 
-- **Automatic increment**: When `reset_failed_jobs()` is called, `fail_count` is incremented
+- **Automatic increment**: `fail_count` goes up once when a job fails or times out. Resets, orphan recovery and marker skips leave it alone
 - **Retry limits**: Use `--max-retries N` to skip jobs that have failed N+ times
 - **Submission filtering**: Use `--max-fail-count N` to avoid resubmitting chronic failures
 - **Size stratification**: Use `--max-atoms N` to submit only molecules with `natoms <= N`; over-cap jobs stay `TO_RUN` for a later, longer-wall-time batch
