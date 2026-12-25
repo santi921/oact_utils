@@ -205,7 +205,8 @@ class TestFixUnlinkedJobs:
             result = fix_unlinked_jobs(wf, str(jobs_root))
 
         # Only job 2 is unlinked, job 1 already has job_dir
-        assert result["reset"] == 1  # job 2 has no directory
+        assert result["reset"] == 0  # job 2 was never submitted
+        assert result["skipped"] == 1
         job1 = _get_job(db_path, 1)
         assert job1["job_dir"] == "/some/path"  # unchanged
 

@@ -2293,6 +2293,7 @@ class TestSubmitBatchParslSandiaRouting:
         mock_job = MagicMock()
         mock_job.id = 1
         wf = MagicMock()
+        wf.mark_jobs_as_running.side_effect = lambda ids, **_: ids
 
         monkeypatch.setattr(
             mod, "filter_jobs_for_submission", lambda *a, **k: [mock_job]
