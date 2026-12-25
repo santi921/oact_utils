@@ -399,3 +399,23 @@ class TestWithEngrad:
 
         assert metrics.get("_cache_hit") is True
         assert metrics["force_max"] is None
+
+
+def test_sella_max_forces_is_eh_per_bohr_even_with_old_cache(tmp_path: Path) -> None:
+    out = tmp_path / "orca.out"
+    out.write_text("****ORCA TERMINATED NORMALLY****\n")
+    (tmp_path / "run_sella.py").touch()
+    (tmp_path / "sella_status.txt").write_text(
+        "status: CONVERGED\nsteps: 7\nfinal_fmax: 0.051422\n"
+    )
+    metrics = parse_job_metrics(tmp_path)
+    assert metrics["max_forces"] == pytest.approx(0.001, rel=1e-4)
+    assert metrics["sella_fmax_ev_ang"] == pytest.approx(0.051422)
+
+    # A cache from before the fix has the eV/Angstrom value and no raw key.
+    cache = tmp_path / "orca_metrics.json"
+    old = json.loads(cache.read_text())
+    del old["sella_fmax_ev_ang"]
+    cache.write_text(json.dumps({**old, "max_forces": 0.051422}))
+    assert parse_job_metrics(tmp_path)["max_forces"] == pytest.approx(0.001, rel=1e-4)
+    assert parse_job_metrics(tmp_path)["_cache_hit"] is True

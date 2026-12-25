@@ -456,7 +456,7 @@ python -m oact_utilities.workflows.submit_jobs <db> <root_dir> [options]
 --actinide-ecp def-ECP            # Pass 'none' (case-insensitive) to disable the ECP
 --scf-maxiter N                   --ks-method {rks,uks,roks}
 --optimizer {orca,sella}          --opt-level {loose,normal,tight,verytight}
---fmax 0.05                       # Sella force convergence threshold (Eh/Bohr)
+--fmax 0.05                       # Sella force convergence threshold (eV/Angstrom)
 --max-opt-steps N                 # Sella max steps (default: 100)
 --save-all-steps                  # Sella: keep per-step ORCA outputs for replay/debug
 --nbo                             --mbis             --kdiis

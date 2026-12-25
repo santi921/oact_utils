@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from ase.io.trajectory import TrajectoryReader
+from ase.units import Bohr, Hartree
 from spyrmsd.rmsd import rmsd
 
 if TYPE_CHECKING:
@@ -1692,6 +1693,13 @@ def parse_job_metrics(
             if source_file is not None and source_file.exists():
                 source_mtime = os.path.getmtime(str(source_file))
                 cached = read_orca_cache(cache_path, source_mtime)
+                # Sella caches without this key hold max_forces in eV/Angstrom.
+                if (
+                    cached is not None
+                    and cached.get("sella_steps") is not None
+                    and "sella_fmax_ev_ang" not in cached
+                ):
+                    cached = None
                 if cached is not None:
                     # A cache written by a with_engrad=False caller (census,
                     # which parses the .engrad itself) has no force_max. Fill
@@ -1804,9 +1812,12 @@ def parse_job_metrics(
             result["success"] = sella_converged
             result["termination_status"] = 1 if sella_converged else -1
 
-            # Use Sella's final fmax as the optimization-level max_forces
-            if sella_status.get("final_fmax") is not None:
-                result["max_forces"] = sella_status["final_fmax"]
+            # Use Sella's final fmax as the optimization-level max_forces. ASE
+            # reports it in eV/Angstrom; max_forces is Eh/Bohr everywhere else.
+            fmax_ev_ang = sella_status.get("final_fmax")
+            if fmax_ev_ang is not None:
+                result["sella_fmax_ev_ang"] = fmax_ev_ang
+                result["max_forces"] = float(fmax_ev_ang) / (Hartree / Bohr)
 
             # Pull total steps from sella_status.txt (avoids extra file read)
             if sella_status.get("steps") is not None:
@@ -1831,6 +1842,7 @@ def parse_job_metrics(
             "wall_time": result.get("wall_time"),
             "time_dict": result.get("time_dict"),
             "sella_steps": result.get("sella_steps"),
+            "sella_fmax_ev_ang": result.get("sella_fmax_ev_ang"),
         }
 
         # Write cache for subsequent calls (silent on failure)

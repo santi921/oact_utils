@@ -14,6 +14,10 @@ import textwrap
 import threading
 from pathlib import Path
 
+import numpy as np
+from ase import Atoms
+from ase.units import Bohr
+
 from oact_utilities.utils.create import read_geom_from_inp_file
 
 # Guard os.chdir() calls -- process-global side effect that is unsafe
@@ -40,6 +44,23 @@ def _save_step_outputs(job_path: Path, step_counter: list[int]) -> None:
             shutil.copy2(f, step_dir / f.name)
 
     step_counter[0] += 1
+
+
+def _seed_matches(engrad_path: Path, out_path: Path, atoms: Atoms) -> bool:
+    """Whether a finished ORCA run in the job directory is for this geometry.
+
+    A retry or a pre-optimization changes orca.inp but leaves the old engrad.
+    """
+    from oact_utilities.utils.analysis import get_engrad
+    from oact_utilities.utils.status import check_file_termination
+
+    if check_file_termination(str(out_path)) != 1:
+        return False
+    engrad = get_engrad(str(engrad_path))
+    if list(engrad["elements"]) != list(atoms.get_atomic_numbers()):
+        return False
+    coords = np.array(engrad["coords_bohr"]) * Bohr
+    return bool(np.allclose(coords, atoms.get_positions(), rtol=0, atol=1e-3))
 
 
 def run_sella_optimization(
@@ -73,7 +94,7 @@ def run_sella_optimization(
         mult: Spin multiplicity.
         orcasimpleinput: ORCA simple input line (e.g. "! wB97M-V def2-TZVPD ...").
         orcablocks: ORCA blocks as a single string (newline-separated).
-        fmax: Force convergence threshold in Eh/Bohr.
+        fmax: Force convergence threshold in eV/Angstrom (ASE units).
         max_steps: Maximum optimization steps.
         order: Sella saddle order (0 = minimum, 1 = transition state).
         internal: Use internal coordinates for Sella.
@@ -122,11 +143,17 @@ def run_sella_optimization(
             out_path = job_path / "orca.out"
             if engrad_path.exists() and out_path.exists():
                 try:
-                    calc.results = calc.template.read_results(job_path)
-                    calc.atoms = atoms.copy()
-                    print(
-                        "[sella_runner] seeded from existing orca.engrad (step 0 skipped)"
-                    )
+                    if _seed_matches(engrad_path, out_path, atoms):
+                        calc.results = calc.template.read_results(job_path)
+                        calc.atoms = atoms.copy()
+                        print(
+                            "[sella_runner] seeded from existing orca.engrad (step 0 skipped)"
+                        )
+                    else:
+                        print(
+                            "[sella_runner] ignoring orca.engrad: unfinished run or "
+                            "different geometry"
+                        )
                 except Exception as e:
                     print(
                         f"[sella_runner] warning: could not pre-seed from orca.engrad: {e}"
@@ -137,6 +164,8 @@ def run_sella_optimization(
             traj_file = str(job_path / "opt.traj")
             log_file = str(job_path / "sella.log")
             status_file = job_path / "sella_status.txt"
+            # If this run is killed, an earlier verdict must not stand in for it.
+            status_file.unlink(missing_ok=True)
 
             try:
                 opt = Sella(
