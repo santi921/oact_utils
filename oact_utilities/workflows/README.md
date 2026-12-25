@@ -786,8 +786,9 @@ Jobs with timing data: 250
 
 The workflow tracks how many times each job has failed with the `fail_count` column:
 
-- **Automatic increment**: `fail_count` goes up once when a job fails or times out. Resets, orphan recovery and marker skips leave it alone, except that resetting a failure that was never counted sets it to 1
-- **Reruns**: a reset job really runs again on the next submit. Its old output moves to `failed_attempt_<N>/` inside the job directory. Output that finished normally still marks the job completed, and a `.do_not_rerun.json` marker still blocks it
+- **Automatic increment**: `fail_count` goes up once when a running job fails or times out. Resets, orphan recovery, `.do_not_rerun.json` markers and jobs that are only waiting in the queue do not raise it. One exception: resetting a failed job whose failure was never counted sets it to 1
+- **Reruns**: a reset job really runs again on the next submit. Its old results, including `orca.gbw` and Sella `step_*` folders, move to `failed_attempt_<N>/` inside the job directory, so ORCA starts from scratch. Delete those folders if you need the space; `clean --clean-all` leaves them alone. Output that finished normally still marks the job completed, and a `.do_not_rerun.json` marker still blocks it
+- **Check that timed-out jobs have really stopped before resetting them**: `timeout` only means the output has not changed for `--hours-cutoff` hours (default 24). If the job is still running, a reset plus submit starts a second copy in the same directory and moves the first one's live output into `failed_attempt_<N>/`, where its result is never picked up. Check `squeue`, `qstat` or `flux jobs` first, or raise `--hours-cutoff` for slow jobs
 - **Retry limits**: Use `--max-retries N` to skip jobs that have failed N+ times
 - **Submission filtering**: Use `--max-fail-count N` to avoid resubmitting chronic failures
 - **Size stratification**: Use `--max-atoms N` to submit only molecules with `natoms <= N`; over-cap jobs stay `TO_RUN` for a later, longer-wall-time batch

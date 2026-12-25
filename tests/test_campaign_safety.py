@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from oact_utilities.scripts.extract_metrics_manual import _find_job_dirs
 from oact_utilities.workflows import dashboard, submit_jobs
 from oact_utilities.workflows.architector_workflow import (
     ArchitectorWorkflow,
@@ -197,6 +198,7 @@ def test_reset_failed_job_reruns(db: Path, tmp_path: Path, parallel: bool) -> No
     (job_dir / "orca.out").write_text("aborting the run\n")
     (job_dir / "orca_metrics.json").write_text("{}")
     (job_dir / "orca.gbw").write_text("orbitals")
+    (job_dir / "step_000").mkdir()
 
     def update(wf: ArchitectorWorkflow) -> None:
         update_all_statuses(
@@ -231,10 +233,19 @@ def test_reset_failed_job_reruns(db: Path, tmp_path: Path, parallel: bool) -> No
             assert _row(db, 1)[0::2] == ("running", attempt)
             archived = job_dir / f"failed_attempt_{attempt}"
             assert (archived / "orca.out").read_text() == "aborting the run\n"
-            assert (job_dir / "orca.gbw").exists()
+            assert not (job_dir / "orca.gbw").exists()
+            assert not (job_dir / "step_000").exists()
             assert (job_dir / "orca.inp").exists()
             (job_dir / "orca.out").write_text("aborting the run\n")
-        assert (job_dir / "failed_attempt_1" / "orca_metrics.json").exists()
+        for name in ("orca_metrics.json", "orca.gbw", "step_000"):
+            assert (job_dir / "failed_attempt_1" / name).exists()
+    assert _find_job_dirs(tmp_path, recursive=True) == [job_dir]
+
+
+def test_first_submit_keeps_a_seeded_gbw(tmp_path: Path) -> None:
+    (tmp_path / "orca.gbw").write_text("seed")
+    submit_jobs._archive_previous_attempt(tmp_path)
+    assert [f.name for f in tmp_path.iterdir()] == ["orca.gbw"]
 
 
 def test_reset_job_finished_on_disk_is_not_rerun(db: Path, tmp_path: Path) -> None:
@@ -258,7 +269,45 @@ def test_reset_counts_a_failure_that_was_never_counted(db: Path) -> None:
         wf.reset_failed_jobs()
         wf.reset_timeout_jobs()
     assert _row(db, 1)[0::2] == ("to_run", 1)
-    assert _row(db, 2)[0::2] == ("to_run", 1)
+    assert _row(db, 2)[0::2] == ("to_run", 0)
+
+
+def test_marker_cycles_do_not_raise_fail_count(db: Path, tmp_path: Path) -> None:
+    (tmp_path / "job_1").mkdir()
+    (tmp_path / "job_1" / MARKER_FILENAME).write_text("{}")
+    with ArchitectorWorkflow(db) as wf:
+        wf.update_status(1, JobStatus.FAILED, increment_fail_count=True)
+        for parallel in (True, False):
+            wf.reset_failed_jobs()
+            update_all_statuses(
+                wf, tmp_path, "job_{orig_index}", parallel_status_check=parallel
+            )
+            assert _row(db, 1)[0::2] == ("failed", 1)
+
+
+def test_fix_unlinked_keeps_a_reset_job_ready(db: Path, tmp_path: Path) -> None:
+    job_dir = tmp_path / "job_1"
+    job_dir.mkdir()
+    (job_dir / "orca.out").write_text("aborting the run\n")
+    with ArchitectorWorkflow(db) as wf:
+        wf.update_status(1, JobStatus.FAILED, increment_fail_count=True)
+        wf.reset_failed_jobs()
+        fix_unlinked_jobs(wf, str(tmp_path), job_dir_pattern="job_{orig_index}")
+    assert _row(db, 1) == ("to_run", None, 1)
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_queued_job_timeout_is_not_a_failure(
+    db: Path, tmp_path: Path, parallel: bool
+) -> None:
+    (tmp_path / "job_1").mkdir()
+    with ArchitectorWorkflow(db) as wf:
+        wf.mark_jobs_as_running([1], worker_id="A")
+        with patch.object(dashboard, "check_job_termination", return_value=-2):
+            update_all_statuses(
+                wf, tmp_path, "job_{orig_index}", parallel_status_check=parallel
+            )
+    assert _row(db, 1)[0::2] == ("timeout", 0)
 
 
 @pytest.mark.parametrize("parallel", [True, False])
@@ -268,6 +317,11 @@ def test_reset_counts_a_failure_that_was_never_counted(db: Path) -> None:
         (JobStatus.RUNNING, -1, ("failed", 1)),
         (JobStatus.RUNNING, -2, ("timeout", 1)),
         (JobStatus.TIMEOUT, -1, ("failed", 0)),
+        (JobStatus.TIMEOUT, 0, ("timeout", 0)),
+        (JobStatus.FAILED, 0, ("failed", 0)),
+        (JobStatus.TO_RUN, -2, ("to_run", 0)),
+        (JobStatus.TO_RUN, 0, ("to_run", 0)),
+        (JobStatus.TO_RUN, -1, ("failed", 0)),
         (JobStatus.RUNNING, 1, ("completed", 0)),
     ],
 )
@@ -275,6 +329,7 @@ def test_dashboard_counts_new_failures_only(
     db: Path, tmp_path: Path, parallel: bool, old: JobStatus, code: int, expected: tuple
 ) -> None:
     (tmp_path / "job_1").mkdir()
+    (tmp_path / "job_1" / "orca.out").write_text("partial\n")
     with ArchitectorWorkflow(db) as wf:
         wf.update_status(1, old)
         with patch.object(dashboard, "check_job_termination", return_value=code):

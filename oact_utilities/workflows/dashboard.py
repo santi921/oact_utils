@@ -20,6 +20,7 @@ from ..utils.status import (
     check_job_termination,
     parse_failure_reason,
     preopt_failure,
+    pull_log_file,
 )
 from .architector_workflow import (
     _PREOPT_COLUMNS,
@@ -818,6 +819,37 @@ def _compose_marker_error_message(job_dir: Path) -> str:
     return f"{MARKER_ERROR_MESSAGE}: {truncated}"
 
 
+def _grade_job(
+    current_status: JobStatus, fail_count: int, code: int, job_dir: Path
+) -> tuple[JobStatus, bool]:
+    """Turn an on-disk termination code into a status and "is a new failure".
+
+    - Finished output always completes the job.
+    - A TO_RUN row is waiting to be (re)submitted, so leftover output of an
+      earlier attempt never times it out or marks it running. It can mark the
+      row FAILED only when no failure was counted yet (a stale DB).
+    - FAILED/TIMEOUT rows never go back to RUNNING.
+    - Only a RUNNING job can fail anew, and a timeout inferred from directory
+      age alone (no output, e.g. still queued) is not a failure.
+    """
+    if code == 1:
+        return JobStatus.COMPLETED, False
+    if current_status == JobStatus.TO_RUN:
+        stale_db = code == -1 and not fail_count
+        return (JobStatus.FAILED if stale_db else current_status), False
+    if code == 0:
+        ended = current_status in (JobStatus.FAILED, JobStatus.TIMEOUT)
+        return (current_status if ended else JobStatus.RUNNING), False
+    was_running = current_status == JobStatus.RUNNING
+    if code == -1:
+        return JobStatus.FAILED, was_running
+    try:
+        pull_log_file(str(job_dir))
+    except FileNotFoundError:
+        return JobStatus.TIMEOUT, False
+    return JobStatus.TIMEOUT, was_running
+
+
 def _check_single_job_status(
     job_id: int,
     orig_index: int,
@@ -828,9 +860,6 @@ def _check_single_job_status(
     fail_count: int = 0,
 ) -> dict | None:
     """Check status of a single job (pure I/O, no DB writes).
-
-    A TO_RUN job with ``fail_count > 0`` was reset for a rerun: output left by
-    the earlier attempt can complete it but never fail it again.
 
     Returns:
         Dictionary with job_id, old_status, new_status, job_dir, marker_blocked,
@@ -852,27 +881,15 @@ def _check_single_job_status(
     marker_blocked = is_marker_blocked(job_dir)
     new_error_message: str | None = None
     marker_needs_write = False
+    new_failure = False
     if marker_blocked:
         new_status = JobStatus.FAILED
         new_error_message = _compose_marker_error_message(job_dir)
         marker_needs_write = current_error_message != new_error_message
     else:
-        result = check_func(str(job_dir))
-
-        if result == 1:
-            new_status = JobStatus.COMPLETED
-        elif result == -2:
-            new_status = JobStatus.TIMEOUT
-        elif result == -1:
-            new_status = JobStatus.FAILED
-        else:
-            new_status = JobStatus.RUNNING
-        if (
-            current_status == JobStatus.TO_RUN
-            and fail_count
-            and new_status != JobStatus.COMPLETED
-        ):
-            new_status = current_status
+        new_status, new_failure = _grade_job(
+            current_status, fail_count, check_func(str(job_dir)), job_dir
+        )
 
     return {
         "job_id": job_id,
@@ -883,42 +900,41 @@ def _check_single_job_status(
         "marker_blocked": marker_blocked,
         "new_error_message": new_error_message,
         "marker_needs_write": marker_needs_write,
+        "new_failure": new_failure,
     }
 
 
 def _commit_status_changes(
     workflow: ArchitectorWorkflow,
-    status_groups: dict[tuple[JobStatus, JobStatus], list[int]],
+    status_groups: dict[tuple[JobStatus, JobStatus, bool], list[int]],
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]],
 ) -> None:
     """Persist status transitions + marker updates in one commit.
 
-    ``status_groups`` is keyed by ``(old_status, new_status)``. A move into
-    FAILED/TIMEOUT from any other status is a new failure and raises
-    ``fail_count``; FAILED <-> TIMEOUT is the same failure relabelled.
+    ``status_groups`` is keyed by ``(old_status, new_status, new_failure)``;
+    only a new failure (see ``_grade_job``) raises ``fail_count``.
 
-    ``marker_updates`` is keyed by ``(old_status, error_message, bump_fail_count)``
-    and maps to the list of job ids sharing that treatment. Jobs with the
+    ``marker_updates`` is keyed by ``(old_status, error_message, status_changed)``
+    and never raises ``fail_count``: a marker means the job did not run.
+    It maps to the list of job ids sharing that treatment. Jobs with the
     same key go out as one bulk UPDATE so unique-message-count (not
     job count) drives the number of writes. Typical campaigns have few
     distinct failure_reasons, so this stays batch-friendly.
 
     Marker-update rows are written with ``only_if_status=old_status`` (CAS)
     so concurrent writers (submit_jobs, a second dashboard) that already
-    flipped the row to FAILED do not cause a second fail_count increment
-    and do not clobber a fresher tag.
+    flipped the row to FAILED do not clobber a fresher tag.
     """
-    failures = (JobStatus.FAILED, JobStatus.TIMEOUT)
     additional: list[StatusGroupUpdate] = [
         {
             "job_ids": ids,
             "new_status": new,
             "only_if_status": old,
-            "increment_fail_count": new in failures and old not in failures,
+            "increment_fail_count": new_failure,
         }
-        for (old, new), ids in status_groups.items()
+        for (old, new, new_failure), ids in status_groups.items()
     ]
-    for (old_status, error_msg, bump_fc), ids in marker_updates.items():
+    for (old_status, error_msg, _), ids in marker_updates.items():
         if not ids:
             continue
         entry: StatusGroupUpdate = {
@@ -927,15 +943,15 @@ def _commit_status_changes(
             "error_message": error_msg,
             "only_if_status": old_status,
         }
-        if bump_fc:
-            entry["increment_fail_count"] = True
         additional.append(entry)
 
     workflow.update_status_bulk_multi({}, additional=additional or None)
 
-    transitioned = sum(len(ids) for (_, _, bump), ids in marker_updates.items() if bump)
+    transitioned = sum(
+        len(ids) for (_, _, moved), ids in marker_updates.items() if moved
+    )
     refreshed = sum(
-        len(ids) for (_, _, bump), ids in marker_updates.items() if not bump
+        len(ids) for (_, _, moved), ids in marker_updates.items() if not moved
     )
     if transitioned:
         print(f"  Marker-blocked: {transitioned} job(s) reverted to FAILED")
@@ -1034,21 +1050,19 @@ def _parallel_status_check(
 
     # Marker-blocked jobs: emit an update when status changes OR the DB
     # tag is stale (e.g. FAILED with a non-marker error_message). Grouped
-    # by (old_status, composed error_message, bump_fail_count) so
+    # by (old_status, composed error_message, status_changed) so
     # ``_commit_status_changes`` can batch same-treatment jobs into one
-    # bulk UPDATE per group. fail_count bumps only on a real status
-    # transition; refreshes of stale tags are fingerprint-only.
-    status_groups: dict[tuple[JobStatus, JobStatus], list[int]] = {}
+    # bulk UPDATE per group. fail_count never changes here.
+    status_groups: dict[tuple[JobStatus, JobStatus, bool], list[int]] = {}
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]] = {}
     for update in status_updates:
         status_changed = update["new_status"] != update["old_status"]
         if update["marker_blocked"]:
             if status_changed or update["marker_needs_write"]:
-                bump_fc = status_changed
                 key = (
                     update["old_status"],
                     update["new_error_message"],
-                    bump_fc,
+                    status_changed,
                 )
                 marker_updates.setdefault(key, []).append(update["job_id"])
                 if status_changed:
@@ -1062,7 +1076,7 @@ def _parallel_status_check(
                     )
         elif status_changed:
             status_groups.setdefault(
-                (update["old_status"], update["new_status"]), []
+                (update["old_status"], update["new_status"], update["new_failure"]), []
             ).append(update["job_id"])
             updated_counts[update["new_status"]] += 1
 
@@ -1131,8 +1145,8 @@ def _sequential_status_check(
 
     # Collect all status changes, then batch-write at the end.
     # See _parallel_status_check for the marker_updates grouping key:
-    # (old_status, composed error_message, bump_fail_count).
-    status_groups: dict[tuple[JobStatus, JobStatus], list[int]] = {}
+    # (old_status, composed error_message, status_changed).
+    status_groups: dict[tuple[JobStatus, JobStatus, bool], list[int]] = {}
     marker_updates: dict[tuple[JobStatus, str, bool], list[int]] = {}
 
     for i, job in enumerate(jobs_iter):
@@ -1160,29 +1174,15 @@ def _sequential_status_check(
             new_error_message = _compose_marker_error_message(job_dir)
             marker_needs_write = job.error_message != new_error_message
         else:
-            result = check_func(str(job_dir))
-
-            if result == 1:
-                new_status = JobStatus.COMPLETED
-            elif result == -2:
-                new_status = JobStatus.TIMEOUT
-            elif result == -1:
-                new_status = JobStatus.FAILED
-            else:
-                new_status = JobStatus.RUNNING
-            if (
-                job.status == JobStatus.TO_RUN
-                and job.fail_count
-                and new_status != JobStatus.COMPLETED
-            ):
-                new_status = job.status
+            new_status, new_failure = _grade_job(
+                job.status, job.fail_count or 0, check_func(str(job_dir)), job_dir
+            )
 
         status_changed = new_status != job.status
         if marker_blocked:
             if status_changed or marker_needs_write:
                 assert new_error_message is not None
-                bump_fc = status_changed
-                key = (job.status, new_error_message, bump_fc)
+                key = (job.status, new_error_message, status_changed)
                 marker_updates.setdefault(key, []).append(job.id)
                 if status_changed:
                     updated_counts[new_status] += 1
@@ -1194,7 +1194,9 @@ def _sequential_status_check(
                         f"{job.status.value} -> {new_status.value}{tag}"
                     )
         elif status_changed:
-            status_groups.setdefault((job.status, new_status), []).append(job.id)
+            status_groups.setdefault((job.status, new_status, new_failure), []).append(
+                job.id
+            )
             updated_counts[new_status] += 1
 
             if verbose:
@@ -1560,7 +1562,7 @@ def fix_unlinked_jobs(
 
     # Phase 1: Probe directories in parallel (pure I/O, no DB)
     # Build job_id -> (job, job_dir) mapping for the probe
-    never_submitted = {j.id for j in unlinked if j.status == JobStatus.TO_RUN}
+    to_run_ids = {j.id for j in unlinked if j.status == JobStatus.TO_RUN}
     probe_items: list[tuple[int, Path, int, int | None]] = []
     for job in unlinked:
         job_dir_name = render_job_dir_pattern(
@@ -1611,7 +1613,12 @@ def fix_unlinked_jobs(
         dir_exists, disk_status_code, error_msg, _ = probe_results[job_id]
 
         if dir_exists:
+            marker = (error_msg or "").startswith(MARKER_ERROR_MESSAGE)
             new_status = _DISK_STATUS_MAP.get(disk_status_code, JobStatus.TO_RUN)
+            was_reset = job_id in to_run_ids and fail_count and not marker
+            if was_reset and new_status != JobStatus.COMPLETED:
+                # Old output of a job waiting for its rerun
+                new_status, error_msg = JobStatus.TO_RUN, None
             updates.append((job_id, str(job_dir), new_status, error_msg, False))
             counts["linked"] += 1
 
@@ -1622,7 +1629,7 @@ def fix_unlinked_jobs(
                 )
         else:
             # A to_run row without a directory was simply never submitted
-            if job_id in never_submitted:
+            if job_id in to_run_ids:
                 counts["skipped"] += 1
                 continue
 
@@ -2061,8 +2068,6 @@ def recover_orphaned_jobs(
             error_msg = f"Pre-optimization failed: {preopt_reason}"
         elif disk_status == -1:
             try:
-                from ..utils.status import pull_log_file
-
                 log_file = pull_log_file(job_dir)
                 error_msg = parse_failure_reason(log_file)
             except (FileNotFoundError, Exception):

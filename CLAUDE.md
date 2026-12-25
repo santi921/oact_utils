@@ -507,7 +507,7 @@ python -m oact_utilities.workflows.dashboard <db> [options]
 
 # Status management
 --reset-failed               # Reset failed -> TO_RUN; next submit reruns them (old output -> failed_attempt_N/)
---reset-timeout              # Reset timeout -> TO_RUN
+--reset-timeout              # Reset timeout -> TO_RUN; check the old job is really dead first (README)
 --reset-missing <job_dir>    # Reset jobs with missing directories -> TO_RUN
 --fix-unlinked <job_dir>     # Repair NULL job_dir: auto-link directories or reset to TO_RUN
 --include-timeout-in-reset   # Reset both failed and timeout
