@@ -444,7 +444,7 @@ python -m oact_utilities.workflows.submit_jobs <db> <root_dir> [options]
 --init-blocks 2                   --min-blocks 1
 --walltime-hours 2                --cpus-per-node N
 --qos frontier                    --account ODEFN5169CYFZ
---mpirun-path /path/to/mpirun     # PBS Pro: override mpirun discovery
+--mpirun-path /path/to/mpirun     # Parsl, --hpc-site default: override mpirun discovery
 
 # W&B online monitoring (Parsl mode only, optional)
 --wandb-project PROJECT           --wandb-run-name NAME

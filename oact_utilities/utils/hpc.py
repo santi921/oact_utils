@@ -1,4 +1,46 @@
 import os
+import socket
+
+_MPI_SESSION_PREFIXES = ("PBS_", "PMI_", "PMIX_", "PRTE_", "OMPI_COMM_WORLD_")
+_MPI_TUNING_PREFIXES = ("PMIX_MCA_", "PRTE_MCA_")
+_MPI_SESSION_KEYS = ("OMPI_MCA_ess", "OMPI_MCA_orte_hnp_uri", "OMPI_MCA_pmix")
+
+
+def isolate_nested_mpi_env(env: dict[str, str]) -> dict[str, str]:
+    """Return a copy of ``env`` that confines ORCA's own mpirun to this node.
+
+    ORCA starts a nested OpenMPI job inside a Parsl worker. Inherited MPI session
+    and PBS variables are always removed (``PMIX_MCA_*``/``PRTE_MCA_*`` tuning stays). SLURM variables are removed only when
+    they would mislead mpirun: a multi-node allocation, or an ``srun``/Parsl step
+    advertising a single task (mpirun then sees one slot). Other single-node
+    SLURM jobs keep them, because mpirun takes its slot count from there.
+
+    Args:
+        env: Environment of the Parsl worker.
+
+    Returns:
+        New environment dictionary; ``env`` is not modified.
+    """
+    out = {
+        k: v
+        for k, v in env.items()
+        if k.startswith(_MPI_TUNING_PREFIXES)
+        or not (k.startswith(_MPI_SESSION_PREFIXES) or k in _MPI_SESSION_KEYS)
+    }
+    out["OMPI_MCA_orte_default_hostfile"] = "/dev/null"
+
+    in_pbs = any(k.startswith("PBS_") for k in env)
+    nodes = {env.get("SLURM_JOB_NUM_NODES", "1"), env.get("SLURM_NNODES", "1")}
+    one_slot = env.get("SLURM_TASKS_PER_NODE", "").split("(")[0] == "1"
+    if nodes != {"1"} or one_slot:
+        out = {k: v for k, v in out.items() if not k.startswith("SLURM_")}
+        out["OMPI_MCA_plm"] = "isolated"
+    elif in_pbs:
+        out["OMPI_MCA_plm"] = "isolated"
+    else:
+        out["SLURM_NODELIST"] = env.get("SLURMD_NODENAME", socket.gethostname())
+        out["SLURM_NNODES"] = "1"
+    return out
 
 
 def write_flux_no_template_sella_ase(

@@ -1258,6 +1258,59 @@ class TestOrcaJobWrapperEnv:
         assert "KMP_AFFINITY" not in env_dump
         assert "OMP_NUM_THREADS=1" in env_dump
 
+    def test_pbs_worker_without_login_path_finds_mpirun(self, tmp_path, monkeypatch):
+        """pbsdsh may start workers without the main script's PATH."""
+        from oact_utilities.workflows.submit_jobs import (
+            _pbs_env_prepend,
+            orca_job_wrapper,
+        )
+
+        for name, body in (
+            ("orca", 'mpirun; echo "LD=$LD_LIBRARY_PATH"'),
+            ("mpirun", "echo right-mpirun"),
+        ):
+            (tmp_path / name).mkdir()
+            exe = tmp_path / name / name
+            exe.write_text(f"#!/bin/sh\n{body}\n")
+            exe.chmod(0o755)
+        job_dir = tmp_path / "job"
+        job_dir.mkdir()
+        (job_dir / "orca.inp").write_text("! PM3\n")
+        orca = str(tmp_path / "orca" / "orca")
+        prepend = _pbs_env_prepend(
+            "env", "/conda", None, orca, str(tmp_path / "mpirun" / "mpirun")
+        )
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+
+        orca_job_wrapper.func(
+            1, str(job_dir), {"orca_path": orca}, 30, env_prepend=prepend
+        )
+
+        out = (job_dir / "orca.out").read_text()
+        assert "right-mpirun" in out
+        assert "LD=/conda/envs/env/lib" in out
+
+    def test_multi_node_slurm_vars_do_not_reach_orca(self, tmp_path, monkeypatch):
+        """ORCA's mpirun must not see the multi-node allocation."""
+        from oact_utilities.workflows.submit_jobs import orca_job_wrapper
+
+        fake_orca = tmp_path / "orca"
+        fake_orca.write_text("#!/bin/sh\nenv\n")
+        fake_orca.chmod(0o755)
+        (tmp_path / "orca.inp").write_text("! PM3\n")
+        monkeypatch.setenv("SLURM_NNODES", "2")
+        monkeypatch.setenv("SLURM_TASKS_PER_NODE", "1(x2)")
+
+        orca_job_wrapper.func(
+            1, str(tmp_path), {"orca_path": str(fake_orca)}, timeout_seconds=30
+        )
+
+        env_dump = (tmp_path / "orca.out").read_text()
+        assert "SLURM_" not in env_dump
+        assert "OMPI_MCA_plm=isolated" in env_dump
+        assert "OMPI_MCA_btl=self,tcp" in env_dump
+
 
 @pytest.mark.skipif(not PARSL_INSTALLED, reason="parsl not installed")
 class TestBuildParslConfigFlux:
@@ -1454,6 +1507,16 @@ class TestBuildParslConfigPbsPro:
         assert "awk '!seen[$1]++ {print NR-1}'" in wrapped
         assert 'pbsdsh -n "$NODE_INDEX"' in wrapped
         assert "mpiexec" not in wrapped
+
+    def test_pbsdsh_launcher_accepts_parsl_script_dir(self, tmp_path):
+        """Parsl >= 2026.11 passes script_dir as a 4th positional argument."""
+        from oact_utilities.workflows.parsl_launchers import PbsdshLauncher
+
+        launcher = PbsdshLauncher(tmp_path / "helpers")
+        three = launcher("echo hi", 2, 4)
+        four = launcher("echo hi", 2, 4, str(tmp_path / "submit_scripts"))
+        assert three == four
+        assert "TASKS_PER_NODE=2" in four
 
     def test_nodes_per_block_passed_to_provider(self):
         """nodes_per_block value is forwarded to PBSProProvider."""
@@ -2975,6 +3038,36 @@ class TestMinAtomsCLI:
         mod.main()
         assert captured["min_atoms"] == 41
         assert captured["max_atoms"] == 60
+
+    def test_queue_and_mpirun_path_forwarded_parsl(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        db_path = self._make_db(tmp_path)
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "submit_jobs",
+                str(db_path),
+                str(tmp_path / "jobs"),
+                "--use-parsl",
+                "--scheduler",
+                "pbspro",
+                "--queue",
+                "standard",
+                "--mpirun-path",
+                "/opt/ompi/bin/mpirun",
+            ],
+        )
+        mod.main()
+        assert captured["queue"] == "standard"
+        assert captured["mpirun_path"] == "/opt/ompi/bin/mpirun"
 
     def test_default_is_none(self, tmp_path, monkeypatch):
         import sys

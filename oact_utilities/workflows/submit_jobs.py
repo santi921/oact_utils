@@ -1261,6 +1261,7 @@ if PARSL_AVAILABLE:
         job_dir: str,
         orca_config: dict,
         timeout_seconds: int = 7200,
+        env_prepend: dict | None = None,
     ) -> dict:
         """Execute ORCA (or Sella) job within Parsl worker.
 
@@ -1286,6 +1287,8 @@ if PARSL_AVAILABLE:
             job_dir: Absolute path to job directory
             orca_config: ORCA configuration dictionary
             timeout_seconds: Job timeout in seconds (default: 7200 = 2 hours).
+            env_prepend: Colon-separated values put in front of the named
+                variables (see ``_pbs_env_prepend``).
 
         Returns:
             Dict with job_id, status, metrics
@@ -1296,6 +1299,8 @@ if PARSL_AVAILABLE:
         import tempfile
         import time
         from pathlib import Path
+
+        from oact_utilities.utils.hpc import isolate_nested_mpi_env
 
         job_dir_path = Path(job_dir)
         optimizer = orca_config.get("optimizer")
@@ -1402,18 +1407,13 @@ if PARSL_AVAILABLE:
         env["OMPI_MCA_btl"] = "self,tcp"
 
         # Restrict ORCA's mpirun to the local node only.  In multi-node
-        # SLURM blocks, mpirun would otherwise read the SLURM hostfile and
+        # blocks, mpirun would otherwise read the scheduler's host list and
         # place processes on neighboring nodes where different ORCA instances
-        # are running -- silently corrupting results.  These env vars are
-        # set unconditionally: harmless on single-node / Flux, protective
-        # on multi-node SLURM.
+        # are running -- silently corrupting results.
         # DO NOT REMOVE -- see docs/plans/2026-03-16-feat-multi-node-slurm-parsl-support-plan.md
-        import socket
-
-        local_hostname = os.environ.get("SLURMD_NODENAME", socket.gethostname())
-        env["OMPI_MCA_orte_default_hostfile"] = "/dev/null"
-        env["SLURM_NODELIST"] = local_hostname
-        env["SLURM_NNODES"] = "1"
+        env = isolate_nested_mpi_env(env)
+        for key, value in (env_prepend or {}).items():
+            env[key] = f"{value}:{env[key]}" if env.get(key) else value
 
         start_time = time.time()
 
@@ -1638,6 +1638,26 @@ def _build_parsl_worker_init(
         "export JAX_PLATFORMS=cpu\n"
         "export OMP_NUM_THREADS=1\n"
     )
+
+
+def _pbs_env_prepend(
+    conda_env: str,
+    conda_base: str,
+    ld_library_path: str | None = None,
+    orca_path: str | None = None,
+    mpirun_path: str | None = None,
+) -> dict[str, str]:
+    """PATH and LD_LIBRARY_PATH entries each PBS worker must set itself.
+
+    ``worker_init`` runs only in the main PBS script. ``pbsdsh`` may start the
+    workers without that environment, so ORCA would not find its mpirun.
+    """
+    binaries = [mpirun_path or shutil.which("mpirun"), orca_path, sys.executable]
+    dirs = [os.path.dirname(b) for b in binaries if b and os.path.isabs(b)]
+    return {
+        "PATH": ":".join(dict.fromkeys(dirs)),
+        "LD_LIBRARY_PATH": ld_library_path or f"{conda_base}/envs/{conda_env}/lib",
+    }
 
 
 def _build_parsl_sandia_worker_init(
@@ -2999,6 +3019,12 @@ def submit_batch_parsl(
         print(f"Reset {len(submitted_ids)} jobs back to TO_RUN")
         return submitted_ids
 
+    env_prepend = None
+    if scheduler.lower() == "pbspro":
+        env_prepend = _pbs_env_prepend(
+            conda_env, conda_base, ld_library_path, config.get("orca_path"), mpirun_path
+        )
+
     # Submit futures
     print(f"\nSubmitting {len(jobs_to_submit)} jobs to Parsl...")
     futures = []
@@ -3019,6 +3045,7 @@ def submit_batch_parsl(
             job_dir=str(job_dir_abs),
             orca_config=dict(config),
             timeout_seconds=timeout_seconds,
+            env_prepend=env_prepend,
         )
         task_map_rows.append(f"{future.tid}\t{job.id}\t{job_dir_abs}\n")
         futures.append((job.id, str(job_dir_abs), future))
@@ -3665,6 +3692,12 @@ def main():
         help="Override LD_LIBRARY_PATH in generated job scripts",
     )
     parser.add_argument(
+        "--mpirun-path",
+        default=None,
+        help="Absolute path to the mpirun ORCA should use (Parsl mode, "
+        "--hpc-site default). Default: first mpirun on the coordinator's PATH",
+    )
+    parser.add_argument(
         "--hpc-site",
         choices=["default", "sandia", "drac", "perlmutter"],
         default="default",
@@ -4218,6 +4251,7 @@ def main():
             conda_env=args.conda_env,
             conda_base=args.conda_base,
             ld_library_path=args.ld_library_path,
+            mpirun_path=args.mpirun_path,
             dry_run=args.dry_run,
             max_fail_count=args.max_fail_count,
             max_atoms=args.max_atoms,
@@ -4231,6 +4265,7 @@ def main():
             init_blocks=args.init_blocks,
             min_blocks=args.min_blocks,
             walltime_hours=args.walltime_hours,
+            queue=args.queue,
             qos=args.qos,
             account=args.account,
             enable_monitoring=not args.no_parsl_monitoring,
