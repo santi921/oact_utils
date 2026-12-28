@@ -125,6 +125,11 @@ _EXCLUSION_SET = frozenset(
         "preopt_driver.log",
         "run_preopt.py",
         "input.xyz",
+        "xtb_props.json",
+        "xtb_status.json",
+        "xtb_config.json",
+        "xtb_driver.log",
+        "run_xtb.py",
         MARKER_FILENAME,
     }
 )

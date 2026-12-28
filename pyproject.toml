@@ -107,4 +107,5 @@ addopts = "-v --tb=short"
 markers = [
     "gxtb: needs a g-xTB xtb binary (GXTB_PATH or PATH); skipped when absent",
     "mlip: needs a fairchem checkpoint or registry model; skipped when absent",
+    "xtb: needs a real xtb binary that runs GFN2 (XTB_PATH, GXTB_PATH or PATH); skipped when absent",
 ]

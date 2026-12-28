@@ -23,6 +23,7 @@ from typing import Any
 from ase.data import atomic_numbers, chemical_symbols
 
 GXTB_MAX_Z = 103
+GFN2_MAX_Z = 86
 # Absent elements have a reference of exactly 0 or fit noise (~1e-10 Eh in the v3/v4 OAct
 # checkpoints for Rn); the smallest real reference (H) is about -0.5 Eh.
 REFERENCE_TOL_EH = 1e-6
@@ -57,6 +58,11 @@ def parse_elements(elements: str | Iterable[str]) -> list[str]:
 def gxtb_supported_elements() -> frozenset[str]:
     """Elements g-xTB covers (Z = 1-103)."""
     return frozenset(chemical_symbols[1 : GXTB_MAX_Z + 1])
+
+
+def gfn2_supported_elements() -> frozenset[str]:
+    """Elements GFN2-xTB is parametrized for (Z = 1-86)."""
+    return frozenset(chemical_symbols[1 : GFN2_MAX_Z + 1])
 
 
 def supported_from_reference_list(references: Sequence[float]) -> frozenset[str]:

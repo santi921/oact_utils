@@ -15,12 +15,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.preopt._common import preopt_db_fields
+from ..core.xtb.parse import xtb_db_fields
+from ..core.xtb.runner import is_xtb_job_dir
 from ..utils.basis import count_basis_functions
 from ..utils.status import (
     check_job_termination,
     parse_failure_reason,
     preopt_failure,
     pull_log_file,
+    xtb_failure,
 )
 from .architector_workflow import (
     _PREOPT_COLUMNS,
@@ -563,6 +566,19 @@ def _extract_metrics_from_dir(
 
     t0 = time.perf_counter()
 
+    # xTB engine jobs have no ORCA output: every metric comes from xtb_props.json.
+    if is_xtb_job_dir(job_dir):
+        fields = xtb_db_fields(job_dir)
+        return {
+            "max_forces": None,
+            "scf_steps": None,
+            "generator_data": None,
+            "timing_warning": None,
+            "_cache_hit": False,
+            **fields,
+            "error": None if fields else "xtb_props.json missing or unreadable",
+        }
+
     try:
         # Single call now extracts everything: metrics + timing + nprocs
         # (uses single-pass file reader internally)
@@ -707,7 +723,7 @@ def _parallel_extract_metrics(
                     "wall_time": result["wall_time"],
                     "n_cores": result["n_cores"],
                 }
-                for col in (*_QUALITY_COLUMNS, *_PREOPT_COLUMNS):
+                for col in (*_QUALITY_COLUMNS, *_PREOPT_COLUMNS, "engine"):
                     if result.get(col) is not None:
                         metrics_entry[col] = result[col]
                 if result.get("generator_data") is not None:
@@ -1407,8 +1423,11 @@ def _probe_unlinked_job(
         return True, -1, MARKER_ERROR_MESSAGE
 
     error_msg = None
+    xtb_reason = xtb_failure(str(job_dir)) if disk_status_code == -1 else None
     preopt_reason = preopt_failure(str(job_dir)) if disk_status_code == -1 else None
-    if preopt_reason:
+    if xtb_reason:
+        error_msg = f"xTB failed: {xtb_reason}"
+    elif preopt_reason:
         error_msg = f"Pre-optimization failed: {preopt_reason}"
     elif disk_status_code == -1:
         # Find the .out file for parse_failure_reason
@@ -2063,8 +2082,11 @@ def recover_orphaned_jobs(
         disk_status = check_job_termination(job_dir, hours_cutoff=hours_cutoff)
 
         error_msg = None
+        xtb_reason = xtb_failure(job_dir) if disk_status == -1 else None
         preopt_reason = preopt_failure(job_dir) if disk_status == -1 else None
-        if preopt_reason:
+        if xtb_reason:
+            error_msg = f"xTB failed: {xtb_reason}"
+        elif preopt_reason:
             error_msg = f"Pre-optimization failed: {preopt_reason}"
         elif disk_status == -1:
             try:

@@ -36,6 +36,14 @@ from ..core.preopt.elements import (
     unsupported_elements,
 )
 from ..core.preopt.runner import PREOPT_CMD, write_preopt_shim
+from ..core.xtb.calc import METHODS as XTB_METHODS
+from ..core.xtb.parse import PROPS_FILE as XTB_PROPS_FILE
+from ..core.xtb.parse import xtb_db_fields
+from ..core.xtb.runner import DRIVER_LOG as XTB_DRIVER_LOG
+from ..core.xtb.runner import SHIM_FILE as XTB_SHIM_FILE
+from ..core.xtb.runner import STATUS_FILE as XTB_STATUS_FILE
+from ..core.xtb.runner import WORKDIR as XTB_WORKDIR
+from ..core.xtb.runner import write_xtb_shim
 from ..utils.analysis import (
     GENERATOR_AVAILABLE,
     find_timings_and_cores,
@@ -48,6 +56,7 @@ from ..utils.status import (
     parse_failure_reason,
     preopt_failure,
     pull_log_file,
+    xtb_failure,
 )
 from .architector_workflow import (
     _METRIC_COLUMNS,
@@ -122,6 +131,13 @@ class OrcaConfig(TypedDict, total=False):
         mlip_device: "cpu" (default) or "cuda".
         preopt_on_fail: "fail" (default) stops the job before ORCA; "continue" runs
             ORCA on the raw geometry and records the error in preopt_status.json.
+        engine: "orca" (default) or "xtb". "xtb" runs one xtb single point per structure
+            instead of ORCA (Parsl mode only); the ORCA keys above are then ignored except
+            scf_MaxIter, which caps the xtb SCF (xtb default 250). See docs/xtb_engine.md.
+        xtb_method: xTB Hamiltonian for engine="xtb": "gfn2" (default, Z = 1-86) or "gxtb"
+            (Z = 1-103; needs the g-xTB build of xtb).
+        xtb_path: xtb executable for engine="xtb" (default: "xtb" on PATH).
+        xtb_grad: Also compute the gradient with engine="xtb" (default: False).
     """
 
     functional: str
@@ -149,6 +165,10 @@ class OrcaConfig(TypedDict, total=False):
     mlip_checkpoint: str | None
     mlip_device: str
     preopt_on_fail: Literal["fail", "continue"]
+    engine: Literal["orca", "xtb"]
+    xtb_method: str
+    xtb_path: str
+    xtb_grad: bool
 
 
 DEFAULT_ORCA_CONFIG: OrcaConfig = {
@@ -175,6 +195,10 @@ DEFAULT_ORCA_CONFIG: OrcaConfig = {
     "mlip_checkpoint": None,
     "mlip_device": "cpu",
     "preopt_on_fail": "fail",
+    "engine": "orca",
+    "xtb_method": "gfn2",
+    "xtb_path": "xtb",
+    "xtb_grad": False,
 }
 
 DEFAULT_ORCA_PATHS = {
@@ -397,10 +421,13 @@ _ATTEMPT_FILE_PATTERNS = (
     "orca_metrics.json",
     "generator_metrics.json",
     STATUS_FILE,
+    XTB_STATUS_FILE,
+    XTB_PROPS_FILE,
+    XTB_DRIVER_LOG,
 )
 # Moved along with old results. ORCA auto-reads orca.gbw, and a truncated one
 # (killed job, full disk) crashes every rerun.
-_ATTEMPT_RESTART_PATTERNS = ("orca.gbw", "orca.ges", "step_[0-9]*")
+_ATTEMPT_RESTART_PATTERNS = ("orca.gbw", "orca.ges", "step_[0-9]*", XTB_WORKDIR)
 
 
 def _archive_previous_attempt(job_dir: Path) -> None:
@@ -420,6 +447,40 @@ def _archive_previous_attempt(job_dir: Path) -> None:
     dest.mkdir()
     for f in old:
         f.rename(dest / f.name)
+
+
+def _prepare_xtb_job(
+    job_dir: Path,
+    atoms: Any,
+    charge: int,
+    mult: int,
+    config: Mapping[str, Any],
+    n_cores: int,
+    job_record: Any,
+) -> None:
+    """Write the xTB engine inputs (``input.xyz``, ``xtb_config.json``, ``run_xtb.py``)."""
+    unsupported = [
+        key for key in ("optimizer", "preopt", "nbo", "mbis") if config.get(key)
+    ]
+    if unsupported:
+        raise ValueError(
+            f"engine='xtb' runs single points only; unset {', '.join(unsupported)}"
+        )
+    # Results of an earlier attempt must not grade this one.
+    for name in (XTB_STATUS_FILE, XTB_PROPS_FILE, STATUS_FILE, PREOPT_XYZ):
+        (job_dir / name).unlink(missing_ok=True)
+    write_xtb_shim(
+        outputdir=job_dir,
+        xyz=format_xyz(atoms.get_chemical_symbols(), atoms.get_positions()),
+        charge=charge,
+        mult=mult,
+        method=config.get("xtb_method", "gfn2"),
+        xtb_path=config.get("xtb_path", "xtb"),
+        threads=n_cores,
+        scf_iterations=config.get("scf_MaxIter") or 250,
+        grad=bool(config.get("xtb_grad")),
+        job_id=job_record.id,
+    )
 
 
 def prepare_job_directory(
@@ -477,6 +538,15 @@ def prepare_job_directory(
         charge = job_record.charge if job_record.charge is not None else 0
         # DB stores spin multiplicity directly
         mult = job_record.spin if job_record.spin is not None else 1
+
+        if config.get("engine") == "xtb":
+            _prepare_xtb_job(job_dir, atoms, charge, mult, config, n_cores, job_record)
+            if setup_func:
+                setup_func(job_dir, job_record)
+            return job_dir
+        # A directory reused from an xTB run must not be graded as an xTB job.
+        (job_dir / XTB_SHIM_FILE).unlink(missing_ok=True)
+        (job_dir / XTB_STATUS_FILE).unlink(missing_ok=True)
 
         optimizer = config.get("optimizer")
         # ORCA native opt: set opt=True so get_orca_blocks adds "Opt"/"TightOpt"/etc.
@@ -1039,6 +1109,10 @@ def _skip_finished_on_disk(
             clean_jobs.append(job)
         elif status == -1:
             failed_ids.append(job.id)
+            xtb_reason = xtb_failure(job_dir)
+            if xtb_reason:
+                failed_errors[job.id] = f"xTB failed: {xtb_reason}"
+                continue
             preopt_reason = preopt_failure(job_dir)
             if preopt_reason:
                 failed_errors[job.id] = f"Pre-optimization failed: {preopt_reason}"
@@ -1111,27 +1185,34 @@ def filter_unsupported_preopt_elements(
     config: Mapping[str, Any],
     skip_unsupported: bool = False,
 ) -> list:
-    """Drop or reject jobs whose elements the configured pre-optimizer does not cover.
+    """Drop or reject jobs whose elements the xTB engine or the pre-optimizer does not cover.
 
     Uses the DB ``elements`` column only (no geometry load). Rows are never marked failed and
     ``fail_count`` is never touched: unsupported rows stay ``to_run`` for another lane.
 
     Args:
         jobs: JobRecords ready for submission.
-        config: Merged ORCA config; ``preopt`` selects the coverage rule.
+        config: Merged ORCA config; ``engine="xtb"`` (coverage of ``xtb_method``: GFN2-xTB
+            Z = 1-86, g-xTB Z = 1-103) or ``preopt`` selects the coverage rule.
         skip_unsupported: Skip unsupported rows and continue. When False, abort instead.
 
     Returns:
-        ``jobs`` unchanged when no pre-optimizer is set, else the supported subset.
+        ``jobs`` unchanged when neither is set, else the supported subset.
 
     Raises:
         UnsupportedElementsError: when unsupported rows exist and ``skip_unsupported`` is False.
         ValueError: when ``preopt="mlip"`` has no ``mlip_checkpoint``.
     """
     method = config.get("preopt")
-    if not method:
+    is_gfn2 = False
+    if config.get("engine") == "xtb":
+        xtb_method = config.get("xtb_method", "gfn2")
+        supported = XTB_METHODS[xtb_method].elements()
+        label = XTB_METHODS[xtb_method].label
+        is_gfn2 = xtb_method == "gfn2"
+    elif not method:
         return jobs
-    if method == "gxtb":
+    elif method == "gxtb":
         supported, label = gxtb_supported_elements(), "g-xTB"
     else:
         checkpoint = config.get("mlip_checkpoint")
@@ -1146,7 +1227,7 @@ def filter_unsupported_preopt_elements(
     for j in jobs:
         if not j.elements:
             n_unknown += 1
-            kept.append(j)  # the worker re-checks before loading the model
+            kept.append(j)  # the worker re-checks before running
             continue
         missing = unsupported_elements(j.elements, supported)
         if not missing:
@@ -1162,6 +1243,10 @@ def filter_unsupported_preopt_elements(
 
     breakdown = ", ".join(f"{el}: {n}" for el, n in per_element.items())
     print(f"{n_bad} jobs contain elements {label} does not support ({breakdown})")
+    if is_gfn2 and set(per_element) <= gxtb_supported_elements():
+        print(
+            "g-xTB covers them: pass --xtb-method gxtb (needs the g-xTB build of xtb)."
+        )
     if not skip_unsupported:
         print("Nothing submitted. Pass --skip-unsupported to skip these jobs.")
         raise UnsupportedElementsError(per_element, label)
@@ -1263,13 +1348,15 @@ if PARSL_AVAILABLE:
         timeout_seconds: int = 7200,
         env_prepend: dict | None = None,
     ) -> dict:
-        """Execute ORCA (or Sella) job within Parsl worker.
+        """Execute ORCA (or Sella, or an xTB single point) job within Parsl worker.
 
         This runs as a Parsl python_app, executing directly on the worker node.
         Parsl handles CPU affinity and worker management automatically.
 
         When optimizer="sella", runs ``python run_sella.py`` instead of ORCA
         directly. The Sella shim script is generated by prepare_job_directory().
+        With engine="xtb", runs ``python run_xtb.py`` and grades the job from
+        ``xtb_status.json``.
 
         ORCA output is written to files (orca.out / orca.err) instead of being
         captured via pipes.  Pipe-based capture can deadlock when ORCA's
@@ -1305,8 +1392,23 @@ if PARSL_AVAILABLE:
         job_dir_path = Path(job_dir)
         optimizer = orca_config.get("optimizer")
 
-        # Determine command based on optimizer
-        if optimizer == "sella":
+        engine = orca_config.get("engine")
+
+        # Determine command based on engine and optimizer
+        if engine == "xtb":
+            import sys
+
+            xtb_script = job_dir_path / "run_xtb.py"
+            if not xtb_script.exists():
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "error": f"xTB script not found: {xtb_script}",
+                }
+            cmd = [sys.executable, str(xtb_script)]
+            stdout_path = job_dir_path / "xtb_driver.log"
+            stderr_path = job_dir_path / "xtb_driver.err"
+        elif optimizer == "sella":
             sella_script = job_dir_path / "run_sella.py"
             if not sella_script.exists():
                 return {
@@ -1398,8 +1500,9 @@ if PARSL_AVAILABLE:
         # Give each worker a private TMPDIR inside the job directory so that
         # ORCA's temp files (orca_atom*.out/.gbw, MPI shared-memory segments)
         # don't collide between concurrent jobs on the same node.
-        tmp_dir = tempfile.mkdtemp(prefix="orca_tmp_", dir=job_dir)
-        env["TMPDIR"] = tmp_dir
+        if engine != "xtb":
+            tmp_dir = tempfile.mkdtemp(prefix="orca_tmp_", dir=job_dir)
+            env["TMPDIR"] = tmp_dir
 
         # Prevent OpenMPI from using shared-memory transport between unrelated
         # ORCA instances that happen to share the same node.  vader (or sm)
@@ -1450,6 +1553,32 @@ if PARSL_AVAILABLE:
                 f_err.close()
 
             elapsed = time.time() - start_time
+
+            if engine == "xtb":
+                import json
+
+                try:
+                    xtb_status = json.loads(
+                        (job_dir_path / "xtb_status.json").read_text()
+                    )
+                except (OSError, ValueError):
+                    xtb_status = {}
+                if xtb_status.get("ok"):
+                    return {
+                        "job_id": job_id,
+                        "status": "completed",
+                        "wall_time": elapsed,
+                    }
+                reason = xtb_status.get("error") or (
+                    f"exit code {proc.returncode}, no xtb_status.json "
+                    "(see xtb_driver.err)"
+                )
+                return {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "error": f"xTB failed: {reason}",
+                    "wall_time": elapsed,
+                }
 
             if proc.returncode == 0:
                 # For Sella jobs, check sella_status.txt — the process can
@@ -2660,7 +2789,8 @@ def submit_batch_parsl(
 
     # Merge ORCA config
     config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
-    if "orca_path" not in config or config.get("orca_path") is None:
+    is_xtb = config.get("engine") == "xtb"
+    if not is_xtb and ("orca_path" not in config or config.get("orca_path") is None):
         if site.lower() == "sandia":
             raise ValueError(
                 "site='sandia' requires an explicit orca_path: "
@@ -2770,7 +2900,10 @@ def submit_batch_parsl(
             )
             # Collect for batch commit instead of per-job commit
             if not dry_run:
-                job_dir_updates.append({"job_id": job.id, "job_dir": str(job_dir)})
+                dir_update = {"job_id": job.id, "job_dir": str(job_dir)}
+                if is_xtb:
+                    dir_update["engine"] = "xtb"
+                job_dir_updates.append(dir_update)
             print(f"  [{i}/{len(jobs_to_submit)}] Prepared {job_dir}")
         except Exception as e:
             print(f"  [{i}/{len(jobs_to_submit)}] FAILED to prepare job {job.id}: {e}")
@@ -3088,43 +3221,55 @@ def submit_batch_parsl(
                     # Extract metrics on the fly for successful jobs
                     metrics_dict: dict | None = None
                     try:
-                        metrics = parse_job_metrics(job_dir)
-                        wall_time = None
-                        n_cores_val = None
-                        try:
-                            log_file = pull_log_file(str(job_dir))
-                            n_cores_parsed, time_dict = find_timings_and_cores(log_file)
-                            if time_dict and "Total" in time_dict:
-                                wall_time = time_dict["Total"]
-                            n_cores_val = n_cores_parsed
-                        except Exception as e:
-                            print(
-                                f"  Warning: timing extraction failed for job {job_id}: {e}"
-                            )
-                        if metrics["success"]:
+                        if is_xtb:
                             metrics_dict = {
                                 "job_dir": job_dir,
-                                "max_forces": metrics.get("max_forces"),
-                                "force_max": metrics.get("force_max"),
-                                "num_electrons_scf": metrics.get("num_electrons_scf"),
-                                "scf_steps": metrics.get("scf_steps"),
-                                "final_energy": metrics.get("final_energy"),
-                                "wall_time": wall_time,
-                                "n_cores": n_cores_val,
+                                **xtb_db_fields(job_dir),
                             }
-                            metrics_dict.update(preopt_db_fields(job_dir))
-                            if GENERATOR_AVAILABLE:
-                                try:
-                                    gen_data = parse_generator_data(job_dir)
-                                    if gen_data is not None:
-                                        metrics_dict["generator_data"] = gen_data
-                                        metrics_dict.update(
-                                            extract_quality_fields(json.loads(gen_data))
+                        else:
+                            metrics = parse_job_metrics(job_dir)
+                            wall_time = None
+                            n_cores_val = None
+                            try:
+                                log_file = pull_log_file(str(job_dir))
+                                n_cores_parsed, time_dict = find_timings_and_cores(
+                                    log_file
+                                )
+                                if time_dict and "Total" in time_dict:
+                                    wall_time = time_dict["Total"]
+                                n_cores_val = n_cores_parsed
+                            except Exception as e:
+                                print(
+                                    f"  Warning: timing extraction failed for job {job_id}: {e}"
+                                )
+                            if metrics["success"]:
+                                metrics_dict = {
+                                    "job_dir": job_dir,
+                                    "max_forces": metrics.get("max_forces"),
+                                    "force_max": metrics.get("force_max"),
+                                    "num_electrons_scf": metrics.get(
+                                        "num_electrons_scf"
+                                    ),
+                                    "scf_steps": metrics.get("scf_steps"),
+                                    "final_energy": metrics.get("final_energy"),
+                                    "wall_time": wall_time,
+                                    "n_cores": n_cores_val,
+                                }
+                                metrics_dict.update(preopt_db_fields(job_dir))
+                                if GENERATOR_AVAILABLE:
+                                    try:
+                                        gen_data = parse_generator_data(job_dir)
+                                        if gen_data is not None:
+                                            metrics_dict["generator_data"] = gen_data
+                                            metrics_dict.update(
+                                                extract_quality_fields(
+                                                    json.loads(gen_data)
+                                                )
+                                            )
+                                    except Exception as e:
+                                        print(
+                                            f"  Warning: generator parsing failed for job {job_id}: {e}"
                                         )
-                                except Exception as e:
-                                    print(
-                                        f"  Warning: generator parsing failed for job {job_id}: {e}"
-                                    )
                     except Exception as e:
                         print(
                             f"  Warning: metrics extraction failed for job {job_id}: {e}"
@@ -3383,6 +3528,11 @@ def submit_batch(
 
     # Merge config with defaults and set scheduler/site-specific orca_path
     config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
+    if config.get("engine") == "xtb":
+        raise ValueError(
+            "engine='xtb' is only supported in Parsl mode (--use-parsl); the per-job "
+            "batch-script writers do not run xtb yet."
+        )
     if "orca_path" not in config or config.get("orca_path") is None:
         if site.lower() == "sandia":
             raise ValueError(
@@ -4025,7 +4175,7 @@ def main():
     orca_group.add_argument(
         "--skip-unsupported",
         action="store_true",
-        help="With --preopt, skip jobs whose elements the pre-optimizer does not cover "
+        help="With --preopt or --engine xtb, skip jobs whose elements the method does not cover "
         "(they stay to_run) instead of aborting before any submission.",
     )
     orca_group.add_argument(
@@ -4039,6 +4189,36 @@ def main():
         "--orca-path",
         default=None,
         help="Path to ORCA executable (default: scheduler-specific)",
+    )
+
+    xtb_group = parser.add_argument_group(
+        "xTB engine (single points instead of ORCA; see docs/xtb_engine.md)"
+    )
+    xtb_group.add_argument(
+        "--engine",
+        choices=["orca", "xtb"],
+        default="orca",
+        help="Calculation engine. 'xtb' runs one xtb single point per structure and writes "
+        "charges and atomic multipoles to xtb_props.json (requires --use-parsl). "
+        "Use a separate database per engine. Default: orca.",
+    )
+    xtb_group.add_argument(
+        "--xtb-method",
+        choices=sorted(XTB_METHODS),
+        default=None,
+        help="xTB Hamiltonian for --engine xtb: gfn2 (GFN2-xTB, Z = 1-86) or gxtb (g-xTB, "
+        "Z = 1-103 including actinides; needs the g-xTB build of xtb). Default: gfn2.",
+    )
+    xtb_group.add_argument(
+        "--xtb-path",
+        type=str,
+        default=None,
+        help="xtb executable for --engine xtb. Default: --gxtb-path, then xtb on PATH.",
+    )
+    xtb_group.add_argument(
+        "--xtb-grad",
+        action="store_true",
+        help="With --engine xtb, also compute the gradient (stored in xtb_props.json).",
     )
 
     args = parser.parse_args()
@@ -4082,7 +4262,7 @@ def main():
     if args.hpc_site == "drac":
         if args.scheduler != "slurm":
             parser.error("--hpc-site drac requires --scheduler slurm")
-        if args.use_parsl and not args.orca_path:
+        if args.use_parsl and not args.orca_path and args.engine != "xtb":
             parser.error(
                 "--hpc-site drac with --use-parsl requires --orca-path: the "
                 "ASE/quacc calculator needs a concrete binary. Resolve it in the "
@@ -4103,7 +4283,7 @@ def main():
                 "--hpc-site perlmutter requires --use-parsl: there is no per-job "
                 "Perlmutter sbatch writer. Use launch/run_parsl_perlmutter_*.sh."
             )
-        if not args.orca_path:
+        if not args.orca_path and args.engine != "xtb":
             parser.error(
                 "--hpc-site perlmutter requires --orca-path: there is no shared "
                 "ORCA install. Point at your build, e.g. "
@@ -4115,7 +4295,7 @@ def main():
             parser.error(
                 "--hpc-site sandia (traditional mode) requires --scheduler slurm"
             )
-        if not args.orca_path:
+        if not args.orca_path and args.engine != "xtb":
             parser.error(
                 "--hpc-site sandia requires --orca-path: Sandia has no shared "
                 "ORCA install. Point at your user-installed shared build, e.g. "
@@ -4140,15 +4320,40 @@ def main():
         parser.error("--preopt mlip requires --mlip-checkpoint")
     if args.preopt is None and (
         args.mlip_checkpoint
-        or args.skip_unsupported
+        or (args.skip_unsupported and args.engine != "xtb")
         or args.preopt_on_fail != "fail"
         or args.preopt_fmax != 0.05
         or args.preopt_max_steps != 200
     ):
         parser.error(
             "--mlip-checkpoint/--skip-unsupported/--preopt-on-fail/--preopt-fmax/"
-            "--preopt-max-steps require --preopt"
+            "--preopt-max-steps require --preopt (--skip-unsupported also works with "
+            "--engine xtb)"
         )
+    if args.engine == "xtb":
+        if not args.use_parsl:
+            parser.error(
+                "--engine xtb requires --use-parsl: the per-job batch-script writers "
+                "do not run xtb yet"
+            )
+        conflicts = [
+            flag
+            for flag, is_set in (
+                ("--optimizer", args.optimizer is not None),
+                ("--preopt", args.preopt is not None),
+                ("--nbo", args.nbo),
+                ("--mbis", args.mbis),
+                ("--simple-input", args.simple_input != "omol"),
+                ("--mem-per-job", args.mem_per_job is not None),
+            )
+            if is_set
+        ]
+        if conflicts:
+            parser.error(
+                f"--engine xtb runs xtb single points only; remove {', '.join(conflicts)}"
+            )
+    elif args.xtb_method or args.xtb_path or args.xtb_grad:
+        parser.error("--xtb-method/--xtb-path/--xtb-grad require --engine xtb")
     if args.optimizer == "sella" and args.opt_level != "normal":
         parser.error("--opt-level is only valid with --optimizer orca")
     if args.optimizer is None and args.opt_level != "normal":
@@ -4189,6 +4394,10 @@ def main():
         "mlip_checkpoint": args.mlip_checkpoint,
         "mlip_device": args.mlip_device,
         "preopt_on_fail": args.preopt_on_fail,
+        "engine": args.engine,
+        "xtb_method": args.xtb_method or "gfn2",
+        "xtb_path": args.xtb_path or args.gxtb_path,
+        "xtb_grad": args.xtb_grad,
     }
     if args.orca_path:
         orca_config["orca_path"] = args.orca_path
