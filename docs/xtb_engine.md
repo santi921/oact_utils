@@ -87,8 +87,8 @@ Both are refused, never run silently:
 3. The shim runs, inside `xtb_run/`:
 
    ```
-   xtb in.xyz --gfn 2 --chrg Q --iterations N --acc 0.01 [--uhf M-1] --json [--grad]                  # gfn2
-   xtb in.xyz --gxtb  --chrg Q --iterations N --acc 0.01 [--uhf M-1] --verbose --quadrupole [--grad]  # gxtb
+   xtb in.xyz --gfn 2 --chrg Q --iterations N [--uhf M-1] --json [--grad]                  # gfn2
+   xtb in.xyz --gxtb  --chrg Q --iterations N [--uhf M-1] --verbose --quadrupole [--grad]  # gxtb
    ```
 
    `--uhf` is passed only for multiplicity above 1 (any `--uhf`, even 0, forces an unrestricted run). `xtb_run/`
@@ -97,10 +97,8 @@ Both are refused, never run silently:
    point is rerun at the default temperature from that density (the same fallback the pre-optimizer uses).
    `xtb_status.json` records it in `detail`.
 
-`--acc 0.01` tightens the SCF (xtb default 1.0). At the default the charges are converged to about 1e-4 e: with
-GFN2 that leaves a 1e-5 to 1e-4 e\*Bohr mismatch in the dipole check below, and with g-xTB the uranium charge in
-UO2FCl moves by 1.2e-4 e between the default and 0.01. At 0.01 the charges are stable to 1e-6 e (0.01 against
-0.001: 6e-7 e) and the energy differs from the default by under 1e-7 Eh.
+The SCF runs at xtb's default accuracy (no `--acc`) and the default cap of 250 cycles; see "SCF convergence on
+actinide complexes" below for why a tighter setting was dropped.
 
 g-xTB has no JSON output (`xtb --gxtb --json` writes no `xtbout.json`), so its results are read from text:
 charges from the `charges` file (8 decimals), atomic dipoles (6 decimals) and atomic quadrupoles (4 decimals) from
@@ -135,12 +133,30 @@ whose name ends in `out`, so an `xtb.out` at the top level would be graded as an
 | `quadrupole_order` | [6] | - | `xx, xy, yy, xz, yz, zz` |
 | `molecular_dipole_au` | [3] | e\*Bohr | Molecular dipole (GFN2: xtb's "full" row; g-xTB: the "total" row) |
 | `dipole_check_au` | scalar | e\*Bohr | Largest component of `sum_i(q_i r_i + mu_i) - molecular dipole` |
+| `dipole_check_limit_au` | scalar | e\*Bohr | Size-scaled limit for `dipole_check_au`; the job is failed above it |
 | `gradient_eh_bohr` | [N][3] or null | Eh/Bohr | Only with `--xtb-grad` |
 | `seconds`, `threads` | scalar | s, - | Wall time of the job, OMP threads |
 
-The dipole check is computed for every job and stored, so each result carries its own proof that the sign and unit
-conventions were read correctly. A job whose check exceeds 1e-4 e\*Bohr is marked failed (its `xtb_props.json` is
-kept for inspection).
+The dipole check is computed for every job and stored, so each result carries its own evidence that the sign and
+unit conventions were read correctly. A job whose check exceeds `dipole_check_limit_au` is marked failed (its
+`xtb_props.json` is kept for inspection).
+
+The limit scales with the size of the structure: `1e-4 e * sum_i|r_i - centroid|` (absolute Cartesian components,
+Bohr, at least 1 Bohr). A fixed limit does not work, because xtb's printed charges and its printed dipole agree
+only to the SCF convergence, and a charge difference of `dq` per atom moves the sum by up to
+`dq * sum_i|r_i - centroid|`. Measured with GFN2 at default accuracy on 83 complexes of 49 to 145 atoms:
+
+| Reading | Difference per Bohr of `sum_i|r_i - centroid|` (e), median | min | max |
+| ------- | ---------------------------------------------------------- | --- | --- |
+| Correct | 1.1e-6 | 9.6e-9 | 1.2e-5 |
+| Atomic dipoles omitted | 5.6e-4 | 1.8e-5 | 4.5e-3 |
+| Atomic dipole sign flipped | 1.1e-3 | 3.6e-5 | 9.0e-3 |
+| Coordinates read in Angstrom | 8.7e-4 | 5.0e-5 | 8.7e-3 |
+
+In absolute terms the correct reading differs by up to 1.5e-2 e\*Bohr on those structures (78 of 83 above 1e-4),
+while energies and charges agree with a tightly converged run to 2e-4 mEh and 2.4e-5 e. The check therefore
+guards against a systematic misread (which fails nearly every job), not every single structure: one with no
+dipole passes any reading. With g-xTB the difference stays below 8e-6 e\*Bohr, limited by the printed decimals.
 
 Conventions were verified against xtb 6.7.1 on water, H3O+ and the OH radical: `sum(q_i r_i)` reproduces xtb's
 "q only" dipole row, adding the atomic dipoles reproduces the "full" row, and the molecular traceless quadrupole
@@ -158,6 +174,33 @@ The "total" row of the g-xTB quadrupole table is not stored. Its diagonal matche
 quadrupole rebuilt from the per-atom values, but its off-diagonal components carry twice the charge and dipole
 contribution and do not rotate as a tensor, so it is not a usable molecular quadrupole. Rebuild it from the
 per-atom values if needed.
+
+## SCF convergence on actinide complexes
+
+Measured on 211 structures (196 actinide complexes of 4 to 145 atoms plus small test molecules) with g-xTB.
+
+- **Default accuracy is the setting that finishes.** With `--acc 0.01` and 250 cycles, 51 of 211 jobs ended
+  with "SCF not converged", mostly Bk, Cf, Es and Fm (36 to 44% of each). Rerunning those 51:
+
+  | Setting | Converged (of 51) | Direct | Via seeding fallback |
+  | ------- | ----------------- | ------ | -------------------- |
+  | `--acc 0.01`, 250 cycles | 2 | 0 | 2 |
+  | `--acc 0.01`, 1000 cycles | 37 | 28 | 9 |
+  | default accuracy, 250 cycles | 48 | 41 | 7 |
+  | default accuracy, 1000 cycles | 49 | 47 | 2 |
+
+- **The default is looser on those hard cases.** Across the 37 structures that converged at both default/1000
+  and tight/1000, the tight energy is lower in 36 (median 1.0 mEh, up to 60 mEh) and the largest per-atom charge
+  difference has a median of 0.007 e (above 0.01 e in 14, up to 0.34 e). Treat g-xTB charges on open-shell late
+  actinides as carrying that uncertainty.
+- **The SCF solution is not unique.** One Cf complex converged directly on macOS and through the seeding
+  fallback on Perlmutter (different builds of xtb 6.7.1): 19 mEh apart, gaps of 3.34 and 2.39 eV, charges
+  differing by up to 0.11 e. `xtb_status.json` records the fallback in `detail`.
+- **With the current defaults** (local rerun of all 211): 207 completed, 3 failed SCF, 1 failed on a deliberately
+  impossible multiplicity; 8 went through the seeding fallback; the dipole check stayed below 0.2% of its limit.
+  The same defaults with GFN2 on 84 non-actinide complexes of 49 to 145 atoms: 83 completed, 1 failed SCF, and the
+  dipole check stayed below 12% of its limit.
+- `--scf-maxiter N` raises the cycle cap. `run_xtb_singlepoint(accuracy=...)` still accepts a tighter setting.
 
 ## Status and database
 
@@ -198,7 +241,7 @@ Dashboard and cleanup on an xTB database:
 `collect_xtb_props.py <db> <root> -o out.parquet` (or `.csv`) writes one row per atom of every completed job:
 `orig_index`, `job_id`, `atom_index`, `symbol`, `z`, `charge_e`, `dipole_{x,y,z}_au`,
 `quadrupole_{xx,xy,yy,xz,yz,zz}_au`, plus per-structure `natoms`, `charge`, `mult`, `energy_eh`,
-`homo_lumo_gap_ev`, `dipole_check_au`, `method`, `xtb_version`. Completed rows without a readable
+`homo_lumo_gap_ev`, `dipole_check_au`, `dipole_check_limit_au`, `method`, `xtb_version`. Completed rows without a readable
 `xtb_props.json` are reported and left out. `--reroot` resolves each job as `<root>/<basename>` for a corpus that
 moved.
 

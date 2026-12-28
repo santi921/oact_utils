@@ -15,6 +15,15 @@ Conventions, verified against xtb 6.7.1 on a neutral molecule, a cation and a ra
 
 ``dipole_check_au`` stores the largest component of the difference between that sum and the
 printed molecular dipole, so every job carries proof that units and signs were read correctly.
+The difference is not zero for a correct read: xtb's printed charges and its printed dipole
+agree only to the SCF convergence, and a charge error of ``dq`` per atom moves the sum by up to
+``dq * sum_i|r_i - centroid|``. The limit therefore scales with the size of the structure
+(``dipole_check_limit``, stored as ``dipole_check_limit_au``). Measured with GFN2 at xtb's
+default accuracy on 83 complexes of 49-145 atoms: the difference is at most 1.5e-2 e*Bohr, which
+is 1.2e-5 e per unit of ``sum_i|r_i - centroid|``; omitting the atomic dipoles, flipping their
+sign or reading the coordinates in Angstrom gives a median of 6e-4 to 1e-3 e on the same
+structures. A structure with no dipole passes any reading, so the check guards against a
+systematic misread, not every single job.
 
 Spin guard: without ``--uhf`` xtb picks the spin state itself, so an odd-electron structure
 labelled as a singlet runs as a doublet and exits 0. Both readers compare the number of
@@ -47,8 +56,9 @@ SCHEMA_VERSION = 1
 PROPS_FILE = "xtb_props.json"
 BOHR_PER_ANGSTROM = 1.8897261246257702
 QUADRUPOLE_ORDER = ("xx", "xy", "yy", "xz", "yz", "zz")
-# Above this the multipoles were not read the way this module assumes (e*Bohr).
-DIPOLE_CHECK_TOL = 1e-4
+# Charge inconsistency (e) per Bohr of sum_i|r_i - centroid| above which the multipoles were
+# not read the way this module assumes.
+DIPOLE_CHECK_TOL_E = 1e-4
 
 
 @dataclass
@@ -71,6 +81,8 @@ class XtbProps:
             in ``quadrupole_order``.
         molecular_dipole_au: Molecular dipole (e*Bohr), xtb's "full" row.
         dipole_check_au: ``max|sum_i(q_i r_i + mu_i) - molecular_dipole|`` (e*Bohr).
+        dipole_check_limit_au: Size-scaled limit for ``dipole_check_au`` (e*Bohr); the job is
+            failed above it.
         seconds: Wall time of the job (s).
         threads: OMP threads xtb ran with.
         gradient_eh_bohr: Gradient (Eh/Bohr), ``[N][3]``; None unless requested.
@@ -92,6 +104,7 @@ class XtbProps:
     atomic_quadrupoles_au: list[list[float]]
     molecular_dipole_au: list[float]
     dipole_check_au: float
+    dipole_check_limit_au: float
     seconds: float | None = None
     threads: int | None = None
     gradient_eh_bohr: list[list[float]] | None = None
@@ -113,6 +126,16 @@ class XtbProps:
             return cls(**json.loads((Path(job_dir) / PROPS_FILE).read_text()))
         except (OSError, ValueError, TypeError):
             return None
+
+
+def dipole_check_limit(coords_bohr: np.ndarray) -> float:
+    """Largest acceptable ``dipole_check_au`` (e*Bohr) for a structure.
+
+    ``DIPOLE_CHECK_TOL_E`` times the summed distance of the atoms from their centroid (absolute
+    Cartesian components, Bohr; at least 1 Bohr so a single atom still gets a limit).
+    """
+    extent = float(np.abs(coords_bohr - coords_bohr.mean(axis=0)).sum())
+    return DIPOLE_CHECK_TOL_E * max(extent, 1.0)
 
 
 def _check_spin(unpaired: float | None, mult: int) -> None:
@@ -180,6 +203,7 @@ def read_xtbout_json(
         atomic_quadrupoles_au=theta.tolist(),
         molecular_dipole_au=dipole.tolist(),
         dipole_check_au=float(np.abs(rebuilt - dipole).max()),
+        dipole_check_limit_au=dipole_check_limit(r),
         gradient_eh_bohr=None if gradient is None else np.asarray(gradient).tolist(),
     )
 
@@ -258,7 +282,8 @@ def read_gxtb_output(
     if energy is None:
         raise ValueError(f"{workdir}/xtb.out has no total energy")
     version = re.search(r"xtb version (\S+(?: \([^)]*\))?)", out)
-    rebuilt = (q[:, None] * coords * BOHR_PER_ANGSTROM).sum(0) + mu.sum(0)
+    r = coords * BOHR_PER_ANGSTROM
+    rebuilt = (q[:, None] * r).sum(0) + mu.sum(0)
     return XtbProps(
         method="gxtb",
         xtb_version=version.group(1) if version else "",
@@ -274,6 +299,7 @@ def read_gxtb_output(
         atomic_quadrupoles_au=theta.tolist(),
         molecular_dipole_au=dipole.tolist(),
         dipole_check_au=float(np.abs(rebuilt - dipole).max()),
+        dipole_check_limit_au=dipole_check_limit(r),
         gradient_eh_bohr=None if gradient is None else np.asarray(gradient).tolist(),
     )
 

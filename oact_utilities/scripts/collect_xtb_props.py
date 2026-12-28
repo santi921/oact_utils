@@ -47,6 +47,7 @@ def atom_rows(props: XtbProps, job_id: int, orig_index: int) -> list[dict]:
         "energy_eh": props.energy_eh,
         "homo_lumo_gap_ev": props.homo_lumo_gap_ev,
         "dipole_check_au": props.dipole_check_au,
+        "dipole_check_limit_au": props.dipole_check_limit_au,
         "method": props.method,
         "xtb_version": props.xtb_version,
     }

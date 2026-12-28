@@ -108,6 +108,18 @@ def test_dipole_check_violation_fails_the_job(
     assert (tmp_path / "xtb_props.json").exists()  # kept for inspection
 
 
+def test_dipole_residual_within_size_scaled_limit_passes(
+    fake_xtb: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # SCF-level noise between xtb's printed charges and dipole: above the old fixed 1e-4
+    # e*Bohr limit, below the limit for a structure of this extent.
+    monkeypatch.setenv("FAKE_XTB_DIPOLE_ERROR", "0.0002")
+    write_xtb_shim(tmp_path, WATER, 0, 1, xtb_path=fake_xtb)
+    assert run_xtb_in_job_dir(tmp_path, 0, 1, xtb_path=fake_xtb) == 0
+    props = json.loads((tmp_path / "xtb_props.json").read_text())
+    assert 1e-4 < props["dipole_check_au"] < props["dipole_check_limit_au"] < 1e-3
+
+
 def test_rerun_drops_stale_results(
     fake_xtb: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

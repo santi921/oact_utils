@@ -16,6 +16,7 @@ from oact_utilities.core.xtb.parse import (
     BOHR_PER_ANGSTROM,
     QUADRUPOLE_ORDER,
     XtbProps,
+    dipole_check_limit,
     read_gxtb_output,
     read_xtbout_json,
     xtb_db_fields,
@@ -70,12 +71,21 @@ def test_flags_restricted_singlet_and_uhf(fake_xtb: str, tmp_path: Path) -> None
     run = run_xtb_singlepoint(WATER, 0, 1, tmp_path / "a", xtb_path=fake_xtb)
     assert run.flags[:2] == ["--gfn", "2"] and "--json" in run.flags
     assert "--uhf" not in run.flags and "--grad" not in run.flags
+    assert "--acc" not in run.flags  # xtb's default SCF accuracy
     assert (run.workdir / XTBOUT_JSON).is_file()
     run = run_xtb_singlepoint(
-        OH, 0, 2, tmp_path / "b", xtb_path=fake_xtb, grad=True, scf_iterations=77
+        OH,
+        0,
+        2,
+        tmp_path / "b",
+        xtb_path=fake_xtb,
+        grad=True,
+        scf_iterations=77,
+        accuracy=0.01,
     )
     args = (run.workdir / "args.log").read_text()
     assert "--uhf 1" in args and "--grad" in args and "--iterations 77" in args
+    assert "--acc 0.01" in args
 
 
 def test_workdir_is_cleared(fake_xtb: str, tmp_path: Path) -> None:
@@ -229,6 +239,15 @@ def test_dipole_check_uses_bohr_and_atomic_dipoles(tmp_path: Path) -> None:
     )
 
 
+def test_dipole_check_limit_scales_with_structure_size() -> None:
+    pair = np.array([[0.0, 0.0, -2.0], [0.0, 0.0, 2.0]])
+    assert dipole_check_limit(pair) == pytest.approx(4e-4)
+    # Ten times the extent tolerates ten times the charge-noise residual.
+    assert dipole_check_limit(pair * 10) == pytest.approx(4e-3)
+    # A single atom has no extent; the limit stays finite and positive.
+    assert dipole_check_limit(np.zeros((1, 3))) == pytest.approx(1e-4)
+
+
 def test_atom_count_mismatch_raises(tmp_path: Path) -> None:
     path = tmp_path / "xtbout.json"
     path.write_text(json.dumps(_raw(2, [0, 0, 0])))
@@ -269,11 +288,13 @@ def test_props_roundtrip_and_db_fields(tmp_path: Path) -> None:
 def test_native_multipole_conventions(
     tmp_path: Path, xyz: str, charge: int, mult: int
 ) -> None:
+    # Tight SCF makes the printed charges and dipole agree closely enough to test conventions.
     run = run_xtb_singlepoint(
-        xyz, charge, mult, tmp_path / "w", xtb_path=NATIVE, grad=True
+        xyz, charge, mult, tmp_path / "w", xtb_path=NATIVE, grad=True, accuracy=0.01
     )
     props = read_xtbout_json(run.workdir / XTBOUT_JSON, xyz, charge, mult)
     assert props.dipole_check_au < 1e-5
+    assert props.dipole_check_au < props.dipole_check_limit_au
     assert sum(props.charges_e) == pytest.approx(charge, abs=1e-6)
     theta = np.array(props.atomic_quadrupoles_au)
     # xx + yy + zz at positions 0, 2, 5 of the packed order: traceless per atom.

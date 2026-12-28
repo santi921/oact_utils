@@ -268,8 +268,12 @@ atomic dipoles and quadrupoles, energy, gap) and `xtb_status.json`. Default is `
 - One database per engine: a row has one status. Build two DBs from one source and join on `orig_index`.
 - `run_xtb.py` marks an xTB job directory; `check_job_termination()` grades it from `xtb_status.json` before any
   ORCA check. Raw xtb files stay in `xtb_run/` because the generic scan reads any `*out` file in the job dir.
-- Every job stores `dipole_check_au` (`sum(q_i r_i + mu_i)` against xtb's molecular dipole, e*Bohr); above 1e-4 the
-  job is failed. Units: charges e, dipoles e*Bohr, quadrupoles e*Bohr^2 in the order xx, xy, yy, xz, yz, zz.
+- Every job stores `dipole_check_au` (`sum(q_i r_i + mu_i)` against xtb's molecular dipole, e*Bohr); above the
+  size-scaled `dipole_check_limit_au` (`1e-4 e * sum_i|r_i - centroid|`) the job is failed. A fixed limit fails
+  good GFN2 jobs: printed charges and dipole agree only to the SCF convergence (up to 1.5e-2 e*Bohr at 100 atoms).
+  Units: charges e, dipoles e*Bohr, quadrupoles e*Bohr^2 in the order xx, xy, yy, xz, yz, zz.
+- SCF runs at xtb's default accuracy. `--acc 0.01` left 51 of 211 g-xTB jobs on actinide complexes unconverged
+  at 250 cycles; the default leaves 3 (local rerun). The price is mEh-level looser energies on those hard cases (docs/xtb_engine.md).
 - `--xtb-method gfn2` (default) covers Z = 1-86 without the lanthanides (4f in core, so a DFT multiplicity gives
   wrong charges with status ok) and reads `xtbout.json`. `--xtb-method gxtb` covers Z = 1-103
   (actinides) and needs the g-xTB build of xtb; `xtb --gxtb --json` writes no `xtbout.json`, so charges come from

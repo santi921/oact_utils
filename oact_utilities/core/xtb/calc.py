@@ -17,10 +17,13 @@ Carried over from the pre-optimizer (``core/preopt/gxtb.py``):
 - If the SCF fails, the guess is seeded from an SCF at a higher electronic temperature and the
   single point is rerun at the default temperature from that density.
 
-The SCF runs at ``--acc 0.01`` (xtb default 1.0). At the default the charges are converged to
-about 1e-4 e (measured: 1.2e-4 e on U in UO2FCl with g-xTB, and a 1e-5 to 1e-4 e*Bohr mismatch
-between ``sum(q_i r_i + mu_i)`` and the printed molecular dipole with GFN2). At 0.01 the charges
-are stable to 1e-6 e for 5-25% more time, with the energy unchanged to 1e-7 Eh.
+The SCF runs at xtb's default accuracy (no ``--acc``). A tighter ``--acc 0.01`` was tried and
+dropped: on 211 actinide complexes it left 51 g-xTB jobs unconverged at 250 cycles and 14 of
+those still unconverged at 1000, against 3 at the default. The price of the default is looser
+convergence on those hard cases: where both converge, the tight energy is lower by a median of
+1.0 mEh (up to 60 mEh) and per-atom charges differ by more than 0.01 e in 14 of 37 structures.
+For GFN2 on 83 complexes of 49-145 atoms the two settings agree to 2e-4 mEh and 2.4e-5 e.
+``accuracy`` remains available as an argument.
 """
 
 from __future__ import annotations
@@ -153,7 +156,7 @@ def run_xtb_singlepoint(
     scf_iterations: int = 250,
     grad: bool = False,
     seed_etemp: float = 3000.0,
-    accuracy: float = 0.01,
+    accuracy: float | None = None,
 ) -> XtbRun:
     """Run one xtb single point and leave its property output in ``workdir``.
 
@@ -172,7 +175,7 @@ def run_xtb_singlepoint(
         scf_iterations: SCF iteration cap passed to xtb (xtb default: 250).
         grad: Also write the gradient (``in.engrad``).
         seed_etemp: Electronic temperature (K) of the guess-seeding SCF used after a failed SCF.
-        accuracy: xtb ``--acc`` (SCF convergence multiplier; see module doc).
+        accuracy: xtb ``--acc`` (SCF convergence multiplier); None keeps xtb's default of 1.0.
 
     Returns:
         The ``XtbRun`` record.
@@ -199,7 +202,8 @@ def run_xtb_singlepoint(
         "OMP_STACKSIZE": "4G",
     }
     base = [*spec.flags, "--chrg", str(charge), "--iterations", str(scf_iterations)]
-    base += ["--acc", f"{accuracy:g}"]
+    if accuracy is not None:
+        base += ["--acc", f"{accuracy:g}"]
     if mult > 1:
         base += ["--uhf", str(mult - 1)]
     flags = base + list(spec.output_flags) + (["--grad"] if grad else [])

@@ -24,7 +24,6 @@ from oact_utilities.core.preopt.elements import UnsupportedElementsError
 from oact_utilities.core.preopt.gxtb import read_engrad, xtb_version
 from oact_utilities.core.xtb.calc import XTBOUT_JSON, run_xtb_singlepoint
 from oact_utilities.core.xtb.parse import (
-    DIPOLE_CHECK_TOL,
     PROPS_FILE,
     read_gxtb_output,
     read_xtbout_json,
@@ -102,10 +101,11 @@ def run_xtb_in_job_dir(
         props.threads = threads
         props.write(job)
         status["xtb_version"] = props.xtb_version or run.xtb_version
-        if props.dipole_check_au > DIPOLE_CHECK_TOL:
+        if props.dipole_check_au > props.dipole_check_limit_au:
             raise ValueError(
-                f"dipole check {props.dipole_check_au:.2e} e*Bohr exceeds "
-                f"{DIPOLE_CHECK_TOL:g}: multipole conventions not as expected"
+                f"dipole check {props.dipole_check_au:.2e} e*Bohr exceeds the limit "
+                f"{props.dipole_check_limit_au:.2e} for this structure: multipole "
+                "conventions not as expected"
             )
         status["ok"] = True
     except Exception as exc:  # noqa: BLE001 -- every failure must reach xtb_status.json
