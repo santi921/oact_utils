@@ -134,7 +134,7 @@ class OrcaConfig(TypedDict, total=False):
         engine: "orca" (default) or "xtb". "xtb" runs one xtb single point per structure
             instead of ORCA (Parsl mode only); the ORCA keys above are then ignored except
             scf_MaxIter, which caps the xtb SCF (xtb default 250). See docs/xtb_engine.md.
-        xtb_method: xTB Hamiltonian for engine="xtb": "gfn2" (default, Z = 1-86) or "gxtb"
+        xtb_method: xTB Hamiltonian for engine="xtb": "gfn2" (default, Z = 1-86, no lanthanides) or "gxtb"
             (Z = 1-103; needs the g-xTB build of xtb).
         xtb_path: xtb executable for engine="xtb" (default: "xtb" on PATH).
         xtb_grad: Also compute the gradient with engine="xtb" (default: False).
@@ -1193,7 +1193,7 @@ def filter_unsupported_preopt_elements(
     Args:
         jobs: JobRecords ready for submission.
         config: Merged ORCA config; ``engine="xtb"`` (coverage of ``xtb_method``: GFN2-xTB
-            Z = 1-86, g-xTB Z = 1-103) or ``preopt`` selects the coverage rule.
+            Z = 1-86 without lanthanides, g-xTB Z = 1-103) or ``preopt`` selects the coverage rule.
         skip_unsupported: Skip unsupported rows and continue. When False, abort instead.
 
     Returns:
@@ -4206,7 +4206,8 @@ def main():
         "--xtb-method",
         choices=sorted(XTB_METHODS),
         default=None,
-        help="xTB Hamiltonian for --engine xtb: gfn2 (GFN2-xTB, Z = 1-86) or gxtb (g-xTB, "
+        help="xTB Hamiltonian for --engine xtb: gfn2 (GFN2-xTB, Z = 1-86 without "
+        "lanthanides) or gxtb (g-xTB, "
         "Z = 1-103 including actinides; needs the g-xTB build of xtb). Default: gfn2.",
     )
     xtb_group.add_argument(

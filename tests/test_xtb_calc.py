@@ -32,6 +32,7 @@ needs_xtb = pytest.mark.skipif(NATIVE is None, reason="no xtb binary: set XTB_PA
 GXTB = os.environ.get("GXTB_PATH")
 needs_gxtb = pytest.mark.skipif(GXTB is None, reason="no g-xTB build: set GXTB_PATH")
 UF = "2\n\nU 0.3 -0.2 0.1\nF 0.3 -0.2 2.12\n"
+EUCL3 = "4\n\nEu 0 0 0\nCl 2.5 0 0\nCl -1.25 2.165 0\nCl -1.25 -2.165 0\n"
 FMCL4 = (
     "5\n\nFm 0 0 0\nCl 1.5 1.5 1.5\nCl -1.5 -1.5 1.5\n"
     "Cl 1.5 -1.5 -1.5\nCl -1.5 1.5 -1.5\n"
@@ -109,6 +110,8 @@ def test_unsupported_element_and_method(fake_xtb: str, tmp_path: Path) -> None:
         run_xtb_singlepoint(
             "2\n\nU 0 0 0\nF 0 0 2\n", 0, 4, tmp_path, xtb_path=fake_xtb
         )
+    with pytest.raises(UnsupportedElementsError, match="GFN2-xTB.*Eu"):
+        run_xtb_singlepoint(EUCL3, 0, 7, tmp_path, xtb_path=fake_xtb)
     with pytest.raises(ValueError, match="unknown xtb method"):
         run_xtb_singlepoint(WATER, 0, 1, tmp_path, xtb_path=fake_xtb, method="gfn1")
     with pytest.raises(UnsupportedElementsError, match="g-xTB.*Rf"):
@@ -298,6 +301,8 @@ def test_native_scf_failure_reports_xtb_message(tmp_path: Path) -> None:
         (UF, 0, 4),
         ("3\n\nU 0.1 0.2 0\nO 0.1 0.2 1.70\nO 0.1 0.2 -1.70\n", 2, 1),
         (FMCL4, -2, 3),
+        (EUCL3, 0, 7),
+        (EUCL3.replace("Eu", "Ce"), 0, 2),
     ],
 )
 def test_native_gxtb_multipoles(

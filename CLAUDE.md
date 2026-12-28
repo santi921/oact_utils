@@ -270,7 +270,8 @@ atomic dipoles and quadrupoles, energy, gap) and `xtb_status.json`. Default is `
   ORCA check. Raw xtb files stay in `xtb_run/` because the generic scan reads any `*out` file in the job dir.
 - Every job stores `dipole_check_au` (`sum(q_i r_i + mu_i)` against xtb's molecular dipole, e*Bohr); above 1e-4 the
   job is failed. Units: charges e, dipoles e*Bohr, quadrupoles e*Bohr^2 in the order xx, xy, yy, xz, yz, zz.
-- `--xtb-method gfn2` (default) covers Z = 1-86 and reads `xtbout.json`. `--xtb-method gxtb` covers Z = 1-103
+- `--xtb-method gfn2` (default) covers Z = 1-86 without the lanthanides (4f in core, so a DFT multiplicity gives
+  wrong charges with status ok) and reads `xtbout.json`. `--xtb-method gxtb` covers Z = 1-103
   (actinides) and needs the g-xTB build of xtb; `xtb --gxtb --json` writes no `xtbout.json`, so charges come from
   the `charges` file and atomic dipoles / quadrupoles from the `--verbose --quadrupole` tables in `xtb.out`
   (6 and 4 decimals). One database per method.
@@ -499,7 +500,7 @@ python -m oact_utilities.workflows.submit_jobs <db> <root_dir> [options]
 --skip-unsupported                # Skip rows whose elements the pre-optimizer cannot handle (default: abort)
 
 # xTB engine: GFN2-xTB or g-xTB single points instead of ORCA (Parsl mode only; see docs/xtb_engine.md)
---engine {orca,xtb}               --xtb-method {gfn2,gxtb}   # gxtb: Z = 1-103, actinides
+--engine {orca,xtb}               --xtb-method {gfn2,gxtb}   # gxtb: Z = 1-103, lanthanides and actinides
 --xtb-path /path/to/xtb           # default: --gxtb-path, then xtb on PATH
 --xtb-grad                        # also store the gradient
 ```

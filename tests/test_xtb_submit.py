@@ -25,13 +25,19 @@ from oact_utilities.workflows.architector_workflow import (
     ArchitectorWorkflow,
     JobStatus,
 )
-from oact_utilities.workflows.dashboard import _extract_metrics_from_dir
+from oact_utilities.workflows.clean import _extract_failure_info
+from oact_utilities.workflows.dashboard import (
+    _extract_metrics_from_dir,
+    backfill_metrics,
+    print_metrics_summary,
+)
 from oact_utilities.workflows.submit_jobs import (
     _archive_previous_attempt,
     filter_unsupported_preopt_elements,
     prepare_job_directory,
     submit_batch,
 )
+from oact_utilities.workflows.wandb_logger import compute_metrics_stats
 
 CFG = {"engine": "xtb", "xtb_path": "/fake/xtb"}
 
@@ -102,10 +108,12 @@ def test_orca_prepare_drops_xtb_marker(tmp_path: Path) -> None:
     assert not (job / "run_xtb.py").exists()
 
 
-def test_gfn2_coverage_stops_at_radon() -> None:
+def test_gfn2_coverage_stops_at_radon_and_skips_lanthanides() -> None:
     supported = gfn2_supported_elements()
-    assert {"H", "I", "Rn"} <= supported and len(supported) == 86
+    assert {"H", "I", "Ba", "Hf", "Rn"} <= supported and len(supported) == 71
     assert not {"Fr", "U"} & supported
+    # 4f in core: the DFT multiplicity does not apply, so lanthanides go to g-xTB.
+    assert not {"La", "Ce", "Eu", "Lu"} & supported
 
 
 def test_filter_aborts_then_skips_unsupported(capsys: pytest.CaptureFixture) -> None:
@@ -131,6 +139,10 @@ def test_filter_gxtb_keeps_actinides_and_gfn2_points_to_it(
     capsys.readouterr()
     filter_unsupported_preopt_elements(jobs[:3], CFG, skip_unsupported=True)
     assert "pass --xtb-method gxtb" in capsys.readouterr().out
+    filter_unsupported_preopt_elements([_record("Eu;Cl")], CFG, skip_unsupported=True)
+    out = capsys.readouterr().out
+    assert "(Eu: 1)" in out and "pass --xtb-method gxtb" in out
+    assert filter_unsupported_preopt_elements([_record("Eu;Cl")], gxtb_cfg)
     # Rf is beyond g-xTB too, so the hint would be wrong.
     filter_unsupported_preopt_elements(jobs, CFG, skip_unsupported=True)
     assert "pass --xtb-method gxtb" not in capsys.readouterr().out
@@ -224,3 +236,65 @@ def test_dashboard_metrics_and_collector(fake_xtb: str, tmp_path: Path) -> None:
 
     missing = _extract_metrics_from_dir(tmp_path)
     assert "error" in missing  # not an xTB dir: ORCA parser path, no crash
+
+
+def _completed_xtb_db(fake_xtb: str, tmp_path: Path) -> tuple[Path, Path]:
+    """A two-row xTB database with finished job dirs and no metrics extracted yet."""
+    db = _db(tmp_path)
+    cfg = {"engine": "xtb", "xtb_path": fake_xtb}
+    with ArchitectorWorkflow(db) as wf:
+        jobs = wf.get_jobs_by_status(JobStatus.TO_RUN, include_geometry=True)
+        updates = []
+        for job in jobs:
+            job_dir = prepare_job_directory(job, tmp_path / "jobs", orca_config=cfg)
+            assert run_xtb_in_job_dir(job_dir, 0, 1, xtb_path=fake_xtb) == 0
+            updates.append({"job_id": job.id, "job_dir": str(job_dir)})
+        wf.update_job_metrics_bulk(updates)
+        wf.update_status_bulk([j.id for j in jobs], JobStatus.COMPLETED)
+    return db, tmp_path / "jobs"
+
+
+def test_backfill_extracts_xtb_rows_once(
+    fake_xtb: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    db, root = _completed_xtb_db(fake_xtb, tmp_path)
+    with ArchitectorWorkflow(db) as wf:
+        backfill_metrics(wf, root, workers=1)
+        rows = wf._execute_with_retry(
+            "SELECT engine, final_energy, max_forces FROM structures"
+        ).fetchall()
+        assert [tuple(r) for r in rows] == [("xtb", -5.0, None)] * 2
+        capsys.readouterr()
+        # max_forces stays NULL for xTB rows; that must not queue them again.
+        backfill_metrics(wf, root, workers=1)
+        assert "All completed jobs already have metrics" in capsys.readouterr().out
+
+
+def test_metrics_summaries_include_xtb_rows(
+    fake_xtb: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    db, root = _completed_xtb_db(fake_xtb, tmp_path)
+    with ArchitectorWorkflow(db) as wf:
+        backfill_metrics(wf, root, workers=1)
+        capsys.readouterr()
+        print_metrics_summary(wf)
+        out = capsys.readouterr().out
+        assert "Final Energy (Eh)" in out and "Total jobs with metrics: 2" in out
+        assert "Max Forces" not in out and "nan" not in out
+        stats = compute_metrics_stats(wf)
+    assert stats["final_energy_mean"] == -5.0 and stats["n_completed_with_forces"] == 0
+    assert "max_forces_mean" not in stats
+
+
+def test_purge_marker_keeps_xtb_failure_reason(
+    fake_xtb: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = prepare_job_directory(
+        _record(), tmp_path, orca_config={"engine": "xtb", "xtb_path": fake_xtb}
+    )
+    assert _extract_failure_info(job)["failure_reason"] is None
+    monkeypatch.setenv("FAKE_XTB_MODE", "xtb_error")
+    assert run_xtb_in_job_dir(job, 0, 1, xtb_path=fake_xtb) == 1
+    info = _extract_failure_info(job)
+    assert info["failure_reason"].startswith("xTB failed: RuntimeError: xtb: fake root")
+    assert info["scf_steps"] is None

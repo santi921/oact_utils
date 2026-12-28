@@ -158,8 +158,8 @@ def compute_metrics_stats(workflow: ArchitectorWorkflow) -> dict[str, Any] | Non
 
     Shared by ``print_metrics_summary`` and ``log_campaign_snapshot`` so both
     use the same SQL query without duplication. Only includes jobs where
-    ``max_forces IS NOT NULL``; jobs completed without gradient data are
-    excluded.
+    ``max_forces IS NOT NULL`` plus xTB engine rows (which never store it); other
+    jobs completed without gradient data are excluded.
 
     Args:
         workflow: Open ``ArchitectorWorkflow`` instance.
@@ -173,7 +173,7 @@ def compute_metrics_stats(workflow: ArchitectorWorkflow) -> dict[str, Any] | Non
         """
         SELECT max_forces, scf_steps, wall_time, n_cores, final_energy
         FROM structures
-        WHERE status = 'completed' AND max_forces IS NOT NULL
+        WHERE status = 'completed' AND (max_forces IS NOT NULL OR engine = 'xtb')
         """
     )
     rows = cur.fetchall()
@@ -182,7 +182,7 @@ def compute_metrics_stats(workflow: ArchitectorWorkflow) -> dict[str, Any] | Non
 
     import statistics
 
-    forces = [r[0] for r in rows]
+    forces = [r[0] for r in rows if r[0] is not None]
     scf = [r[1] for r in rows if r[1] is not None]
     wall = [r[2] for r in rows if r[2] is not None]
     cores = [r[3] for r in rows if r[3] is not None]

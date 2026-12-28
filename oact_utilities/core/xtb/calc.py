@@ -2,7 +2,8 @@
 
 Two methods, one binary (the g-xTB build of xtb 6.7.1 runs both):
 
-- ``gfn2``: ``xtb --gfn 2 --json``; properties are read from ``xtbout.json``. Z = 1-86.
+- ``gfn2``: ``xtb --gfn 2 --json``; properties are read from ``xtbout.json``. Z = 1-86 without
+  the lanthanides (4f in core, see ``gfn2_supported_elements``).
 - ``gxtb``: ``xtb --gxtb --verbose --quadrupole``; ``--json`` writes no ``xtbout.json`` for
   g-xTB, so charges come from the ``charges`` file and the atomic dipoles and quadrupoles from
   the tables in ``xtb.out``. Z = 1-103, the only method here that covers actinides.

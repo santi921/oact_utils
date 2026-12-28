@@ -265,7 +265,7 @@ def print_metrics_summary(workflow: ArchitectorWorkflow):
         """
         SELECT max_forces, scf_steps, wall_time, n_cores, final_energy
         FROM structures
-        WHERE status = 'completed' AND max_forces IS NOT NULL
+        WHERE status = 'completed' AND (max_forces IS NOT NULL OR engine = 'xtb')
         """
     )
     rows = cur.fetchall()
@@ -290,12 +290,14 @@ def print_metrics_summary(workflow: ArchitectorWorkflow):
         print(f"  Min:    {energy_data.min():.6f}")
         print(f"  Max:    {energy_data.max():.6f}")
 
-    # Forces statistics
-    print("\nMax Forces (Eh/Bohr):")
-    print(f"  Mean:   {df['max_forces'].mean():.6f}")
-    print(f"  Median: {df['max_forces'].median():.6f}")
-    print(f"  Min:    {df['max_forces'].min():.6f}")
-    print(f"  Max:    {df['max_forces'].max():.6f}")
+    # Forces statistics (xTB engine rows store no max_forces)
+    forces_data = df["max_forces"].dropna()
+    if len(forces_data) > 0:
+        print("\nMax Forces (Eh/Bohr):")
+        print(f"  Mean:   {forces_data.mean():.6f}")
+        print(f"  Median: {forces_data.median():.6f}")
+        print(f"  Min:    {forces_data.min():.6f}")
+        print(f"  Max:    {forces_data.max():.6f}")
 
     # SCF steps statistics
     scf_data = df["scf_steps"].dropna()
@@ -1274,12 +1276,18 @@ def backfill_metrics(
         if GENERATOR_AVAILABLE:
             # orca_parser_version, not generator_data: it is the column that
             # records whether the quality scalars were ever extracted.
-            missing_clause = (
+            orca_missing = (
                 "max_forces IS NULL OR force_max IS NULL "
                 "OR orca_parser_version IS NULL"
             )
         else:
-            missing_clause = "max_forces IS NULL OR force_max IS NULL"
+            orca_missing = "max_forces IS NULL OR force_max IS NULL"
+        # xTB engine rows never get max_forces or the quality scalars: the energy
+        # marks them as extracted, otherwise every run would re-read all of them.
+        missing_clause = (
+            "(engine = 'xtb' AND final_energy IS NULL) "
+            f"OR (engine IS NOT 'xtb' AND ({orca_missing}))"
+        )
         cur = workflow._execute_with_retry(
             f"""
             SELECT id, orig_index, elements, charge, spin

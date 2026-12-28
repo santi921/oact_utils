@@ -8,7 +8,7 @@ Two methods run through the same path:
 
 | `--xtb-method` | Method | Elements | Per-atom data read from |
 | -------------- | ------ | -------- | ----------------------- |
-| `gfn2` (default) | GFN2-xTB | Z = 1-86 (H to Rn) | `xtbout.json` (`xtb --json`), full double precision |
+| `gfn2` (default) | GFN2-xTB | Z = 1-86 (H to Rn) without the lanthanides (Z = 57-71) | `xtbout.json` (`xtb --json`), full double precision |
 | `gxtb` | g-xTB | Z = 1-103 (H to Lr, actinides included) | `charges` file and the tables in `xtb.out` |
 
 Scope: single points, Parsl mode only. See "Not yet supported" below.
@@ -67,6 +67,11 @@ Both are refused, never run silently:
   actinides it also points to `--xtb-method gxtb`). With `--skip-unsupported` those rows are left out and stay
   `to_run`; they are not marked failed. The worker checks the actual geometry again, so a row whose `elements`
   column is empty or wrong becomes a failed job with `GFN2-xTB does not support element(s) ...` instead of running.
+- **Lanthanides with GFN2.** GFN2-xTB has lanthanide parameters but keeps the 4f electrons in the core, so the
+  multiplicity of a DFT row does not describe its valence space. Measured: EuCl3 at multiplicity 7 exits 0 with
+  -0.79 e on Eu and passes the dipole and spin checks (closed shell: +0.84 e; g-xTB: +1.75 e), and CeCl3 at
+  multiplicity 2 is refused by xtb. Lanthanides are therefore outside the GFN2 coverage here; run them with
+  `--xtb-method gxtb`, which treats the f electrons explicitly.
 - **Charge and multiplicity that do not fit the electron count.** With `--uhf`, xtb itself stops (`Total number
   of electrons ... and number unpaired electrons ... is not compatible`). Without `--uhf` (multiplicity 1) xtb
   picks the spin state on its own: an odd-electron structure labelled as a singlet runs as a doublet and exits 0.
@@ -178,6 +183,15 @@ Database columns:
 
 No per-atom data goes into the database. `scf_steps`, `max_forces`, the quality scalars and `generator_data` stay
 NULL, so `dashboard --show-quality` has nothing to show for an xTB database.
+
+Dashboard and cleanup on an xTB database:
+
+- `--show-metrics` and the W&B snapshot include xTB rows (energy, wall time, cores) and leave out the forces
+  block, which needs `max_forces`.
+- `--update --extract-metrics` treats an xTB row with a `final_energy` as extracted, so each run only reads the
+  rows that are new.
+- `clean --purge-failed` (and `--purge-on-fail`) writes xtb's error from `xtb_status.json` into the
+  `.do_not_rerun.json` marker, so `error_message` keeps the reason after the purge.
 
 ## Collector
 
