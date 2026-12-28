@@ -91,6 +91,7 @@ _METRIC_COLUMNS = (
     "n_cores",
     "generator_data",
     "n_basis",
+    "engine",
     *_QUALITY_COLUMNS,
     *_PREOPT_COLUMNS,
 )
@@ -120,6 +121,7 @@ class JobRecord:
     worker_id: str | None = None
     generator_data: str | None = None
     n_basis: int | None = None
+    engine: str | None = None
 
 
 class ArchitectorWorkflow:
@@ -284,6 +286,8 @@ class ArchitectorWorkflow:
             "preopt_energy_ev": "ALTER TABLE structures ADD COLUMN preopt_energy_ev REAL DEFAULT NULL",
             "preopt_rmsd": "ALTER TABLE structures ADD COLUMN preopt_rmsd REAL DEFAULT NULL",
             "preopt_seconds": "ALTER TABLE structures ADD COLUMN preopt_seconds REAL DEFAULT NULL",
+            # Calculation engine that produced the row: NULL means ORCA, "xtb" for --engine xtb.
+            "engine": "ALTER TABLE structures ADD COLUMN engine TEXT DEFAULT NULL",
         }
         for col_name, alter_sql in migrations.items():
             if col_name not in existing_cols:
@@ -461,7 +465,7 @@ class ArchitectorWorkflow:
     _LIGHT_COLS = (
         "id, orig_index, elements, natoms, status, charge, spin, "
         "job_dir, max_forces, scf_steps, final_energy, error_message, "
-        "fail_count, wall_time, n_cores, optimizer, worker_id, n_basis"
+        "fail_count, wall_time, n_cores, optimizer, worker_id, n_basis, engine"
     )
 
     @staticmethod
@@ -497,6 +501,7 @@ class ArchitectorWorkflow:
             worker_id=r["worker_id"] if "worker_id" in keys else None,
             generator_data=r["generator_data"] if "generator_data" in keys else None,
             n_basis=r["n_basis"] if "n_basis" in keys else None,
+            engine=r["engine"] if "engine" in keys else None,
         )
 
     def get_jobs_by_status(

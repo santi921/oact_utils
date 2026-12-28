@@ -15,12 +15,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.preopt._common import preopt_db_fields
+from ..core.xtb.parse import xtb_db_fields
+from ..core.xtb.runner import is_xtb_job_dir
 from ..utils.basis import count_basis_functions
 from ..utils.status import (
     check_job_termination,
     parse_failure_reason,
     preopt_failure,
     pull_log_file,
+    xtb_failure,
 )
 from .architector_workflow import (
     _PREOPT_COLUMNS,
@@ -262,7 +265,7 @@ def print_metrics_summary(workflow: ArchitectorWorkflow):
         """
         SELECT max_forces, scf_steps, wall_time, n_cores, final_energy
         FROM structures
-        WHERE status = 'completed' AND max_forces IS NOT NULL
+        WHERE status = 'completed' AND (max_forces IS NOT NULL OR engine = 'xtb')
         """
     )
     rows = cur.fetchall()
@@ -287,12 +290,14 @@ def print_metrics_summary(workflow: ArchitectorWorkflow):
         print(f"  Min:    {energy_data.min():.6f}")
         print(f"  Max:    {energy_data.max():.6f}")
 
-    # Forces statistics
-    print("\nMax Forces (Eh/Bohr):")
-    print(f"  Mean:   {df['max_forces'].mean():.6f}")
-    print(f"  Median: {df['max_forces'].median():.6f}")
-    print(f"  Min:    {df['max_forces'].min():.6f}")
-    print(f"  Max:    {df['max_forces'].max():.6f}")
+    # Forces statistics (xTB engine rows store no max_forces)
+    forces_data = df["max_forces"].dropna()
+    if len(forces_data) > 0:
+        print("\nMax Forces (Eh/Bohr):")
+        print(f"  Mean:   {forces_data.mean():.6f}")
+        print(f"  Median: {forces_data.median():.6f}")
+        print(f"  Min:    {forces_data.min():.6f}")
+        print(f"  Max:    {forces_data.max():.6f}")
 
     # SCF steps statistics
     scf_data = df["scf_steps"].dropna()
@@ -563,6 +568,19 @@ def _extract_metrics_from_dir(
 
     t0 = time.perf_counter()
 
+    # xTB engine jobs have no ORCA output: every metric comes from xtb_props.json.
+    if is_xtb_job_dir(job_dir):
+        fields = xtb_db_fields(job_dir)
+        return {
+            "max_forces": None,
+            "scf_steps": None,
+            "generator_data": None,
+            "timing_warning": None,
+            "_cache_hit": False,
+            **fields,
+            "error": None if fields else "xtb_props.json missing or unreadable",
+        }
+
     try:
         # Single call now extracts everything: metrics + timing + nprocs
         # (uses single-pass file reader internally)
@@ -707,7 +725,7 @@ def _parallel_extract_metrics(
                     "wall_time": result["wall_time"],
                     "n_cores": result["n_cores"],
                 }
-                for col in (*_QUALITY_COLUMNS, *_PREOPT_COLUMNS):
+                for col in (*_QUALITY_COLUMNS, *_PREOPT_COLUMNS, "engine"):
                     if result.get(col) is not None:
                         metrics_entry[col] = result[col]
                 if result.get("generator_data") is not None:
@@ -1258,12 +1276,18 @@ def backfill_metrics(
         if GENERATOR_AVAILABLE:
             # orca_parser_version, not generator_data: it is the column that
             # records whether the quality scalars were ever extracted.
-            missing_clause = (
+            orca_missing = (
                 "max_forces IS NULL OR force_max IS NULL "
                 "OR orca_parser_version IS NULL"
             )
         else:
-            missing_clause = "max_forces IS NULL OR force_max IS NULL"
+            orca_missing = "max_forces IS NULL OR force_max IS NULL"
+        # xTB engine rows never get max_forces or the quality scalars: the energy
+        # marks them as extracted, otherwise every run would re-read all of them.
+        missing_clause = (
+            "(engine = 'xtb' AND final_energy IS NULL) "
+            f"OR (engine IS NOT 'xtb' AND ({orca_missing}))"
+        )
         cur = workflow._execute_with_retry(
             f"""
             SELECT id, orig_index, elements, charge, spin
@@ -1407,8 +1431,11 @@ def _probe_unlinked_job(
         return True, -1, MARKER_ERROR_MESSAGE
 
     error_msg = None
+    xtb_reason = xtb_failure(str(job_dir)) if disk_status_code == -1 else None
     preopt_reason = preopt_failure(str(job_dir)) if disk_status_code == -1 else None
-    if preopt_reason:
+    if xtb_reason:
+        error_msg = f"xTB failed: {xtb_reason}"
+    elif preopt_reason:
         error_msg = f"Pre-optimization failed: {preopt_reason}"
     elif disk_status_code == -1:
         # Find the .out file for parse_failure_reason
@@ -2063,8 +2090,11 @@ def recover_orphaned_jobs(
         disk_status = check_job_termination(job_dir, hours_cutoff=hours_cutoff)
 
         error_msg = None
+        xtb_reason = xtb_failure(job_dir) if disk_status == -1 else None
         preopt_reason = preopt_failure(job_dir) if disk_status == -1 else None
-        if preopt_reason:
+        if xtb_reason:
+            error_msg = f"xTB failed: {xtb_reason}"
+        elif preopt_reason:
             error_msg = f"Pre-optimization failed: {preopt_reason}"
         elif disk_status == -1:
             try:

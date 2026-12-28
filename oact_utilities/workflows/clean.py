@@ -45,7 +45,12 @@ from pathlib import Path
 
 from ..utils.analysis import parse_scf_steps
 from ..utils.create import fetch_actinides, read_geom_from_inp_file
-from ..utils.status import check_job_termination, parse_failure_reason, pull_log_file
+from ..utils.status import (
+    check_job_termination,
+    parse_failure_reason,
+    pull_log_file,
+    xtb_failure,
+)
 from .architector_workflow import ArchitectorWorkflow, JobRecord, JobStatus
 
 try:
@@ -125,6 +130,11 @@ _EXCLUSION_SET = frozenset(
         "preopt_driver.log",
         "run_preopt.py",
         "input.xyz",
+        "xtb_props.json",
+        "xtb_status.json",
+        "xtb_config.json",
+        "xtb_driver.log",
+        "run_xtb.py",
         MARKER_FILENAME,
     }
 )
@@ -565,6 +575,8 @@ def _print_validation_report(result: ValidationResult) -> None:
 def _extract_failure_info(job_dir: Path) -> dict[str, str | int | None]:
     """Parse SCF steps and failure reason from the ORCA output in job_dir.
 
+    An xTB engine directory has no ORCA output; its reason comes from ``xtb_status.json``.
+
     Returns:
         Dict with "scf_steps" (int or None) and "failure_reason" (str or None).
     """
@@ -572,6 +584,10 @@ def _extract_failure_info(job_dir: Path) -> dict[str, str | int | None]:
         "scf_steps": None,
         "failure_reason": None,
     }
+    xtb_reason = xtb_failure(str(job_dir))
+    if xtb_reason:
+        result["failure_reason"] = f"xTB failed: {xtb_reason}"
+        return result
     try:
         log_file = pull_log_file(str(job_dir))
     except FileNotFoundError:

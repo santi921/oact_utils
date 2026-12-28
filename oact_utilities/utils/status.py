@@ -234,6 +234,43 @@ def _check_sella_termination(dir: str, hours_cutoff: int = 6) -> int:
     return 0
 
 
+# Written by core.xtb.runner for --engine xtb jobs; named here to keep this module import-light.
+_XTB_SHIM_FILE = "run_xtb.py"
+_XTB_STATUS_FILE = "xtb_status.json"
+
+
+def _read_xtb_status(dir: str) -> dict | None:
+    try:
+        with open(os.path.join(dir, _XTB_STATUS_FILE), errors="replace") as f:
+            status = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return status if isinstance(status, dict) else None
+
+
+def _check_xtb_termination(dir: str, hours_cutoff: float = 6) -> int:
+    """Check an xTB engine job via ``xtb_status.json`` (written by ``run_xtb.py``).
+
+    Returns:
+        1 if the status reports ``ok``, -1 if it reports an error, -2 if there is no status
+        and the directory is older than ``hours_cutoff``, 0 otherwise.
+    """
+    status = _read_xtb_status(dir)
+    if status is not None:
+        return 1 if status.get("ok") else -1
+    if os.path.getmtime(dir) < (time.time() - hours_cutoff * 3600):
+        return -2
+    return 0
+
+
+def xtb_failure(dir: str) -> str | None:
+    """Return the error recorded by a failed xTB engine job (``xtb_status.json``), else None."""
+    status = _read_xtb_status(dir)
+    if status is None or status.get("ok"):
+        return None
+    return str(status.get("error") or "xtb failed without an error message")
+
+
 def preopt_failure(dir: str) -> str | None:
     """Return the error recorded by a failed pre-optimization, else None.
 
@@ -299,6 +336,10 @@ def _check_output_termination(
     optimizer: str | None,
 ) -> int:
     """``check_job_termination`` without the pre-opt override; same return codes."""
+    # xTB engine jobs: run_xtb.py marks the directory, xtb_status.json is authoritative.
+    if os.path.exists(os.path.join(dir, _XTB_SHIM_FILE)):
+        return _check_xtb_termination(dir, hours_cutoff=hours_cutoff)
+
     # Sella jobs: check sella_status.txt instead of ORCA output.
     # Auto-detect when optimizer is None by looking for run_sella.py marker.
     if optimizer == "sella" or (

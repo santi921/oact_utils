@@ -82,6 +82,10 @@ oact_utilities/
 │   ├── mlip.py                 # run_mlip_preopt (fairchem + LBFGS, model cached per process)
 │   ├── runner.py               # run_preopt.py shim writer, orca.inp coordinate rewrite, PREOPT_CMD
 │   └── _common.py              # PreoptResult (preopt_status.json), preopt_db_fields, geometry helpers
+├── core/xtb/                   # xTB as a standalone engine (--engine xtb): GFN2-xTB / g-xTB single points
+│   ├── calc.py                 # run_xtb_singlepoint (METHODS: gfn2 via --json, gxtb via text tables; SCF seeding fallback)
+│   ├── parse.py                # xtbout.json or g-xTB xtb.out/charges -> XtbProps (dipole check, spin guard), xtb_db_fields
+│   └── runner.py               # run_xtb.py shim writer, xtb_status.json, is_xtb_job_dir
 ├── utils/
 │   ├── analysis.py             # ORCA output parsers (forces, SCF, energy, timings, populations)
 │   ├── architector.py          # Architector CSV -> SQLite DB creation
@@ -116,6 +120,7 @@ oact_utilities/
 │   ├── check_census_roots.py   # Validate census roots (nesting, guess-only dirs) before a run
 │   ├── run_census_all.py       # Load-balanced multi-process census on one node, then merge
 │   ├── submit_census_pbs.py    # Chunk a census across a PBS Pro array job (one shard per chunk)
+│   ├── collect_xtb_props.py    # Per-atom table (charges, atomic multipoles) from an --engine xtb campaign
 │   ├── census_roots_final.json # ALCF Eagle root list (35 roots, ~621k job dirs)
 │   ├── wave_one/               # First wave calculations
 │   ├── wave_two/               # Second wave calculations
@@ -254,6 +259,34 @@ writers prepend `PREOPT_CMD`; the Parsl `orca_job_wrapper` runs the shim first. 
 - g-xTB is a separate xtb build (grimme-lab/g-xtb `binaries/`); macOS needs `xattr -dr com.apple.quarantine`. Pass `--gxtb-path`; never rely on a scratch location that purges.
 - Use the pinned black from `pre-commit run black --files ...`, not a bare `black .`/`ruff --fix` over directories: the local CLI versions reformat unrelated files.
 
+### xTB engine (GFN2-xTB / g-xTB single points)
+
+`--engine xtb` runs one xtb single point per structure in place of ORCA (Parsl mode only): a generated
+`run_xtb.py` runs xtb inside `xtb_run/` and writes `xtb_props.json` (Mulliken charges, cumulative
+atomic dipoles and quadrupoles, energy, gap) and `xtb_status.json`. Default is `--engine orca`.
+
+- One database per engine: a row has one status. Build two DBs from one source and join on `orig_index`.
+- `run_xtb.py` marks an xTB job directory; `check_job_termination()` grades it from `xtb_status.json` before any
+  ORCA check. Raw xtb files stay in `xtb_run/` because the generic scan reads any `*out` file in the job dir.
+- Every job stores `dipole_check_au` (`sum(q_i r_i + mu_i)` against xtb's molecular dipole, e*Bohr); above the
+  size-scaled `dipole_check_limit_au` (`1e-4 e * sum_i|r_i - centroid|`) the job is failed. A fixed limit fails
+  good GFN2 jobs: printed charges and dipole agree only to the SCF convergence (up to 1.5e-2 e*Bohr at 100 atoms).
+  Units: charges e, dipoles e*Bohr, quadrupoles e*Bohr^2 in the order xx, xy, yy, xz, yz, zz.
+- SCF runs at xtb's default accuracy. `--acc 0.01` left 51 of 211 g-xTB jobs on actinide complexes unconverged
+  at 250 cycles; the default leaves 3 (local rerun). The price is mEh-level looser energies on those hard cases (docs/xtb_engine.md).
+- `--xtb-method gfn2` (default) covers Z = 1-86 without the lanthanides (4f in core, so a DFT multiplicity gives
+  wrong charges with status ok) and reads `xtbout.json`. `--xtb-method gxtb` covers Z = 1-103
+  (actinides) and needs the g-xTB build of xtb; `xtb --gxtb --json` writes no `xtbout.json`, so charges come from
+  the `charges` file and atomic dipoles / quadrupoles from the `--verbose --quadrupole` tables in `xtb.out`
+  (6 and 4 decimals). One database per method.
+- Unsupported elements are refused twice: the submit aborts on the `elements` column (or skips the rows with
+  `--skip-unsupported`, leaving them `to_run`), and the worker re-checks the geometry and fails the job.
+- Spin guard: without `--uhf`, xtb runs an odd-electron structure labelled singlet as a doublet and exits 0. The
+  parsers compare xtb's unpaired-electron count with `mult - 1` and fail the job on a mismatch.
+- The "total" row of the g-xTB quadrupole table is not a valid molecular quadrupole (off-diagonals do not rotate
+  as a tensor); only per-atom values are stored.
+- `scripts/collect_xtb_props.py <db> <root> -o props.parquet` writes one row per atom.
+
 ### ORCA Memory Sizing
 
 ORCA interprets `%maxcore` as memory **per MPI rank**, not per job. `get_mem_estimate()` in `core/orca/calc.py` returns a per-process value with a 1500 MB floor. Pass `--mem-per-job MB` on `submit_jobs` to clamp total job memory to 85% of a budget; recommended on memory-constrained nodes:
@@ -294,6 +327,7 @@ SQLite table `structures` with WAL mode for concurrent access:
 | `orca_parser_version` | INTEGER | qtaim parser version that produced the quality scalars (1 = alpha channel only)                 |
 | `preopt_method` / `preopt_converged` | TEXT / INTEGER | Pre-optimizer (`gxtb`/`mlip`) and whether it reached `--preopt-fmax`; NULL without `--preopt` |
 | `preopt_fmax` / `preopt_energy_ev` / `preopt_rmsd` / `preopt_seconds` | REAL | Measured fmax (eV/Angstrom), pre-opt energy (eV, not DFT), RMSD from input (Angstrom), wall time (s) |
+| `engine`        | TEXT       | Calculation engine: NULL means ORCA, `xtb` for `--engine xtb` rows (`final_energy` is then GFN2-xTB or g-xTB) |
 | `error_message` | TEXT       | Error message if failed                                                                           |
 | `fail_count`    | INTEGER    | Failures + timeouts (not raised on reset)                                                              |
 | `worker_id`     | TEXT       | Scheduler job ID owning this molecule (SLURM/Flux ID), used for crash recovery                    |
@@ -468,6 +502,11 @@ python -m oact_utilities.workflows.submit_jobs <db> <root_dir> [options]
 --gxtb-path /path/to/xtb          # g-xTB build of xtb (--preopt gxtb)
 --mlip-checkpoint PATH_OR_NAME    --mlip-device {cpu,cuda}   # --preopt mlip
 --skip-unsupported                # Skip rows whose elements the pre-optimizer cannot handle (default: abort)
+
+# xTB engine: GFN2-xTB or g-xTB single points instead of ORCA (Parsl mode only; see docs/xtb_engine.md)
+--engine {orca,xtb}               --xtb-method {gfn2,gxtb}   # gxtb: Z = 1-103, lanthanides and actinides
+--xtb-path /path/to/xtb           # default: --gxtb-path, then xtb on PATH
+--xtb-grad                        # also store the gradient
 ```
 
 ### 3. Job Monitoring & Dashboards
@@ -891,6 +930,7 @@ Tests live in `tests/` with test data in `tests/files/`. When adding new functio
 - `test_check_multi_spin.py` / `test_run_multi_spin.py` - Multi-spin workflows
 - `test_chunk_architector.py` / `test_chunk_architector_lmdb.py` - CSV chunking
 - `test_quacc.py` - Quacc integration
+- `test_xtb_{calc,runner,submit}.py` - xTB engine. Mock layer runs everywhere; native tests are marked `xtb` (GFN2) or `gxtb` (g-xTB, `GXTB_PATH` only) and skip without a binary (`XTB_PATH`, `GXTB_PATH`). See docs/xtb_engine.md
 - `test_preopt_{elements,gxtb,mlip,runner,submit,parsl,clean,db}.py` - Pre-optimization. Mock layer runs everywhere; native tests are marked `gxtb` / `mlip` and skip when the binary or model is absent (`GXTB_PATH`, `ORCA_PATH`, `OACT_TEST_CKPT`, `OACT_TEST_REGISTRY_MODEL`). See docs/preopt.md
 
 ## Performance Patterns
@@ -912,6 +952,7 @@ See `docs/solutions/performance-issues/` for detailed writeups.
 - `oact_utilities/workflows/QUICKSTART.md` - 3-minute quick start guide
 - `docs/parsl_integration.md` - Parsl mode architecture and usage
 - `docs/preopt.md` - g-xTB / MLIP pre-optimization: flags, element coverage, files, DB columns, installing g-xTB, test strata
+- `docs/xtb_engine.md` - xTB engine: flags, job directory files, `xtb_props.json` schema and units, DB columns, collector
 - `docs/plans/` - Architecture decision records
 - `docs/solutions/logic-errors/` - Documented bug fixes (SCF parsing, timeout priority)
 - `docs/solutions/performance-issues/` - Performance optimization writeups
