@@ -189,6 +189,26 @@ def test_gxtb_text_parse_of_real_output(tmp_path: Path) -> None:
     assert props.dipole_check_au < 2e-6
 
 
+def test_gxtb_overflowed_quadrupole_total_is_ignored(tmp_path: Path) -> None:
+    # xtb prints asterisks in the molecular quadrupole of a charged structure far from the
+    # origin; the row is not used, so the per-atom values must still be read.
+    total = "           total     0.9177     0.0654     2.3202    -1.8106     1.2071    -3.2379"
+    assert total in GXTB_UF_OUT
+    out = GXTB_UF_OUT.replace(
+        total, "           total" + " **********" * 3 + "-1.8106**********"
+    )
+    props = read_gxtb_output(_gxtb_dir(tmp_path, out), UF, 0, 4)
+    assert props.atomic_quadrupoles_au[1] == [
+        0.0074,
+        0.0003,
+        0.013,
+        -0.0,
+        -0.0,
+        -0.0203,
+    ]
+    assert props.molecular_dipole_au == [0.0, -0.0, -1.064599]
+
+
 def test_gxtb_text_mismatch_raises(tmp_path: Path) -> None:
     work = _gxtb_dir(tmp_path)
     with pytest.raises(ValueError, match="2 values for 3 atoms"):
@@ -404,3 +424,29 @@ def test_native_gxtb_rejects_singlet_label_on_a_radical(tmp_path: Path) -> None:
     run = run_xtb_singlepoint(OH, 0, 1, tmp_path / "w", xtb_path=GXTB, method="gxtb")
     with pytest.raises(ValueError, match="1 unpaired electron"):
         read_gxtb_output(run.workdir, OH, 0, 1)
+
+
+@pytest.mark.gxtb
+@needs_gxtb
+def test_native_gxtb_charged_structure_far_from_origin(tmp_path: Path) -> None:
+    # H3O+ shifted 100 Angstrom: the molecular quadrupole overflows its printed field.
+    lines = H3O.splitlines()
+    shifted = "\n".join(
+        lines[:2]
+        + [
+            f"{s} {float(x) + 100.0} {float(y) + 100.0} {float(z) + 100.0}"
+            for s, x, y, z in (ln.split() for ln in lines[2:])
+        ]
+    )
+    run = run_xtb_singlepoint(
+        shifted + "\n", 1, 1, tmp_path / "w", xtb_path=GXTB, method="gxtb"
+    )
+    assert "*" in (run.workdir / "xtb.out").read_text().split("Atomic quadrupole")[-1]
+    props = read_gxtb_output(run.workdir, shifted + "\n", 1, 1)
+    home = run_xtb_singlepoint(H3O, 1, 1, tmp_path / "h", xtb_path=GXTB, method="gxtb")
+    ref = read_gxtb_output(home.workdir, H3O, 1, 1)
+    assert np.allclose(props.charges_e, ref.charges_e, atol=1e-6)
+    assert np.allclose(
+        props.atomic_quadrupoles_au, ref.atomic_quadrupoles_au, atol=2e-4
+    )
+    assert props.dipole_check_au < props.dipole_check_limit_au

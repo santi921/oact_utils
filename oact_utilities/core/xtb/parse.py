@@ -210,10 +210,12 @@ def read_xtbout_json(
 
 def _atom_table(
     out: str, title: str, symbols: list[str], ncol: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Per-atom rows and the ``total`` row of an ``xtb.out`` table (last one printed).
+) -> tuple[np.ndarray, list[str]]:
+    """Per-atom rows and the raw ``total`` row of an ``xtb.out`` table (last one printed).
 
-    Rows read ``index Z symbol v1 .. v_ncol``; dashed lines and the header are skipped.
+    Rows read ``index Z symbol v1 .. v_ncol``; dashed lines and the header are skipped. The
+    ``total`` row comes back as unparsed tokens: xtb prints asterisks in the quadrupole total
+    of a charged structure far from the origin, and that row is not used.
     """
     start = out.rfind(title)
     if start < 0:
@@ -224,9 +226,9 @@ def _atom_table(
         if not tokens or set(tokens[0]) == {"-"} or tokens[0] == "#":
             continue
         if tokens[0] == "total":
-            if len(tokens) != 1 + ncol or len(rows) != len(symbols):
+            if len(rows) != len(symbols):
                 break
-            return np.array(rows), np.array([float(t) for t in tokens[1:]])
+            return np.array(rows), tokens[1:]
         if (
             len(tokens) != 3 + ncol
             or len(rows) == len(symbols)
@@ -276,8 +278,11 @@ def read_gxtb_output(
     q = np.array((workdir / "charges").read_text().split(), dtype=float)
     if q.shape != (n,):
         raise ValueError(f"{workdir}/charges has {q.size} values for {n} atoms")
-    mu, dipole = _atom_table(out, "Atomic dipole moments", symbols, 3)
+    mu, dipole_row = _atom_table(out, "Atomic dipole moments", symbols, 3)
     theta, _ = _atom_table(out, "Atomic quadrupole moments", symbols, 6)
+    if len(dipole_row) != 3:
+        raise ValueError(f"{workdir}/xtb.out has no readable molecular dipole")
+    dipole = np.array(dipole_row, dtype=float)
     energy = _summary_value(out, "total energy", "Eh")
     if energy is None:
         raise ValueError(f"{workdir}/xtb.out has no total energy")
