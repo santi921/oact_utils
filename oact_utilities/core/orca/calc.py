@@ -288,6 +288,36 @@ def get_mem_estimate(
     return max(per_proc, _MAXCORE_FLOOR_MB)
 
 
+_EFIELD_LINE = re.compile(r"^[ \t]*EField[ \t]+([^#\n]+)", re.MULTILINE | re.IGNORECASE)
+
+
+def normalize_efield(
+    efield: tuple[float, float, float] | None,
+) -> tuple[float, float, float] | None:
+    """Field as it is written to, and read back from, an ORCA input.
+
+    Args:
+        efield: Field components (x, y, z) in atomic units, or None for no field.
+
+    Returns:
+        The three components at the 10 significant digits of the input file, or
+        None.
+
+    Raises:
+        ValueError: If ``efield`` is not three finite numbers.
+    """
+    if efield is None:
+        return None
+    comps = [float(c) for c in efield]
+    if len(comps) != 3 or not all(math.isfinite(c) for c in comps):
+        raise ValueError(f"efield must be three finite numbers (a.u.), got {efield!r}")
+    return (
+        float(f"{comps[0]:.10g}"),
+        float(f"{comps[1]:.10g}"),
+        float(f"{comps[2]:.10g}"),
+    )
+
+
 def _efield_block(efield: tuple[float, float, float]) -> str:
     """ORCA ``%scf`` block for a static, homogeneous electric field.
 
@@ -301,10 +331,34 @@ def _efield_block(efield: tuple[float, float, float]) -> str:
     Raises:
         ValueError: If ``efield`` is not three finite numbers.
     """
-    comps = [float(c) for c in efield]
-    if len(comps) != 3 or not all(math.isfinite(c) for c in comps):
-        raise ValueError(f"efield must be three finite numbers (a.u.), got {efield!r}")
+    comps = normalize_efield(efield)
     return "%scf\n  EField " + ", ".join(f"{c:.10g}" for c in comps) + "\nend"
+
+
+def read_efield(orca_inp: str | os.PathLike) -> tuple[float, float, float] | None:
+    """Field of an ORCA input, as :func:`get_orca_blocks` writes it.
+
+    Args:
+        orca_inp: Path to the input file.
+
+    Returns:
+        The (x, y, z) field in atomic units, or None when the file is missing or
+        has no ``EField`` line.
+
+    Raises:
+        ValueError: If the ``EField`` line does not hold three finite numbers.
+    """
+    try:
+        with open(orca_inp) as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    match = _EFIELD_LINE.search(text)
+    if match is None:
+        return None
+    return normalize_efield(
+        tuple(float(c) for c in re.split(r"[,\s]+", match.group(1).strip()))
+    )
 
 
 def get_orca_blocks(

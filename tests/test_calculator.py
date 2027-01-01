@@ -284,6 +284,35 @@ def test_efield_rejects_malformed_fields(bad):
         get_orca_blocks(h2, efield=bad)
 
 
+def test_read_efield_returns_the_written_field(tmp_path):
+    from oact_utilities.core.orca.calc import read_efield
+
+    h2 = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+    _, blocks = get_orca_blocks(h2, efield=(0.0, -1.5e-3, 2e-3))
+    inp = tmp_path / "orca.inp"
+    inp.write_text("! wB97M-V\n" + "\n".join(blocks) + "\n*xyz 0 1\n*\n")
+    assert read_efield(inp) == (0.0, -0.0015, 0.002)
+
+
+def test_read_efield_is_none_without_a_field(tmp_path):
+    from oact_utilities.core.orca.calc import read_efield
+
+    h2 = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+    _, blocks = get_orca_blocks(h2)
+    inp = tmp_path / "orca.inp"
+    inp.write_text("! wB97M-V\n" + "\n".join(blocks) + "\n")
+    assert read_efield(inp) is None
+    assert read_efield(tmp_path / "missing.inp") is None
+
+
+def test_read_efield_accepts_hand_written_lines(tmp_path):
+    from oact_utilities.core.orca.calc import read_efield
+
+    inp = tmp_path / "orca.inp"
+    inp.write_text("%scf\n  efield 0.0 0.0 2.0e-3  # a.u.\nend\n")
+    assert read_efield(inp) == (0.0, 0.0, 0.002)
+
+
 def test_efield_not_available_with_pm3():
     h2 = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
     with pytest.raises(ValueError, match="pm3"):
