@@ -118,6 +118,8 @@ class OrcaConfig(TypedDict, total=False):
         save_all_steps: Save all ORCA output files per Sella step (only with optimizer="sella").
         orca_path: Path to ORCA executable (default: scheduler-specific).
         ks_method: KS wavefunction type: "rks", "uks", or "roks" (default: None, ORCA auto-detects).
+        efield: Static electric field (x, y, z) in atomic units, written as an ORCA
+            ``%scf`` ``EField`` block (default: None, no field). Single points only.
         mem_per_job_mb: Optional total-job ORCA memory budget in MB. When set,
             `%maxcore` is sized so total memory stays under 85% of this value.
             Recommended on memory-constrained nodes (Sandia CTS-1: ~60000,
@@ -158,6 +160,7 @@ class OrcaConfig(TypedDict, total=False):
     ks_method: str | None
     mem_per_job_mb: int | None
     trah: bool
+    efield: tuple[float, float, float] | None
     preopt: Literal["gxtb", "mlip"] | None
     preopt_fmax: float
     preopt_max_steps: int
@@ -188,6 +191,7 @@ DEFAULT_ORCA_CONFIG: OrcaConfig = {
     "diis_option": None,
     "ks_method": None,
     "trah": False,
+    "efield": None,
     "preopt": None,
     "preopt_fmax": 0.05,
     "preopt_max_steps": 200,
@@ -562,6 +566,7 @@ def prepare_job_directory(
             mbis=config.get("mbis", False),
             diis_option=config.get("diis_option"),
             trah=config.get("trah", False),
+            efield=config.get("efield"),
             cores=n_cores,
             opt=use_orca_opt,
             opt_level=config.get("opt_level", "normal"),
@@ -4100,6 +4105,20 @@ def main():
         ),
     )
     orca_group.add_argument(
+        "--efield",
+        type=float,
+        nargs=3,
+        default=None,
+        metavar=("EX", "EY", "EZ"),
+        help=(
+            "Static electric field in atomic units (x y z, frame of the input "
+            "geometry), written as an ORCA %%scf EField block. For finite-field "
+            "single points: not valid with --optimizer, --preopt, --engine xtb or "
+            "--simple-input pm3. A database tracks one job per structure, so run "
+            "each field from its own copy of the database and its own root_dir"
+        ),
+    )
+    orca_group.add_argument(
         "--optimizer",
         choices=["orca", "sella"],
         default=None,
@@ -4346,6 +4365,7 @@ def main():
                 ("--mbis", args.mbis),
                 ("--simple-input", args.simple_input != "omol"),
                 ("--mem-per-job", args.mem_per_job is not None),
+                ("--efield", args.efield is not None),
             )
             if is_set
         ]
@@ -4355,6 +4375,16 @@ def main():
             )
     elif args.xtb_method or args.xtb_path or args.xtb_grad:
         parser.error("--xtb-method/--xtb-path/--xtb-grad require --engine xtb")
+    if args.efield is not None:
+        if args.optimizer is not None or args.preopt is not None:
+            parser.error(
+                "--efield is for single points on a fixed geometry; remove "
+                "--optimizer/--preopt"
+            )
+        if args.simple_input == "pm3":
+            parser.error("--efield is not supported with --simple-input pm3")
+        if any(c != c or abs(c) == float("inf") for c in args.efield):
+            parser.error("--efield components must be finite numbers")
     if args.optimizer == "sella" and args.opt_level != "normal":
         parser.error("--opt-level is only valid with --optimizer orca")
     if args.optimizer is None and args.opt_level != "normal":
@@ -4386,6 +4416,7 @@ def main():
         "save_all_steps": args.save_all_steps,
         "diis_option": "KDIIS" if args.kdiis else None,
         "trah": args.trah,
+        "efield": tuple(args.efield) if args.efield is not None else None,
         "ks_method": args.ks_method,
         "mem_per_job_mb": args.mem_per_job,
         "preopt": args.preopt,

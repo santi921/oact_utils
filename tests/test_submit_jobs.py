@@ -250,6 +250,25 @@ class TestPrepareJobDirectory:
         assert " UKS" not in content or " RKS" not in content
         assert " ROKS" not in content
 
+    def test_efield_written_to_orca_inp(self, mock_job_record, tmp_path):
+        """The field of the config reaches orca.inp as an EField line."""
+        orca_config: OrcaConfig = {
+            "efield": (0.002, 0.0, 0.0),
+            "orca_path": "/fake/path/to/orca",
+        }
+        job_dir = prepare_job_directory(
+            mock_job_record, tmp_path, orca_config=orca_config
+        )
+        content = (job_dir / "orca.inp").read_text()
+        assert "EField 0.002, 0, 0" in content
+
+    def test_no_efield_by_default(self, mock_job_record, tmp_path):
+        orca_config: OrcaConfig = {"orca_path": "/fake/path/to/orca"}
+        job_dir = prepare_job_directory(
+            mock_job_record, tmp_path, orca_config=orca_config
+        )
+        assert "EField" not in (job_dir / "orca.inp").read_text()
+
     def test_actinide_basis_applied(
         self, mock_actinide_job_record, tmp_path, orca_config_with_path
     ):
@@ -3135,6 +3154,86 @@ class TestMinAtomsCLI:
                 "--max-atoms",
                 "40",
             ],
+        )
+        with pytest.raises(SystemExit):
+            mod.main()
+
+
+class TestEfieldCLI:
+    """--efield reaches the ORCA config and is refused where the geometry can move."""
+
+    _make_db = TestMinAtomsCLI._make_db
+
+    def _argv(self, tmp_path, *extra):
+        return [
+            "submit_jobs",
+            str(self._make_db(tmp_path)),
+            str(tmp_path / "jobs"),
+            "--use-parsl",
+            "--scheduler",
+            "flux",
+            *extra,
+        ]
+
+    def test_forwarded_parsl(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(
+            sys, "argv", self._argv(tmp_path, "--efield", "0", "0", "-0.002")
+        )
+        mod.main()
+        assert captured["orca_config"]["efield"] == (0.0, 0.0, -0.002)
+
+    def test_default_is_no_field(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path))
+        mod.main()
+        assert captured["orca_config"]["efield"] is None
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ("--optimizer", "orca"),
+            ("--optimizer", "sella"),
+            ("--preopt", "gxtb"),
+            ("--simple-input", "pm3"),
+            ("--engine", "xtb"),
+        ],
+    )
+    def test_rejected_with_incompatible_modes(self, tmp_path, monkeypatch, extra):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: pytest.fail("must not submit")
+        )
+        monkeypatch.setattr(
+            sys, "argv", self._argv(tmp_path, "--efield", "0", "0", "0.002", *extra)
+        )
+        with pytest.raises(SystemExit):
+            mod.main()
+
+    def test_rejects_non_finite_component(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        monkeypatch.setattr(
+            sys, "argv", self._argv(tmp_path, "--efield", "0", "nan", "0.002")
         )
         with pytest.raises(SystemExit):
             mod.main()
