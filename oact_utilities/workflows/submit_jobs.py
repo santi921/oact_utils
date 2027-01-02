@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Literal, TypedDict
 
-from ..core.orca.calc import write_orca_inputs
+from ..core.orca.calc import normalize_efield, read_efield, write_orca_inputs
 from ..core.orca.sella_runner import write_sella_runner_shim
 from ..core.preopt._common import (
     PREOPT_XYZ,
@@ -118,6 +118,10 @@ class OrcaConfig(TypedDict, total=False):
         save_all_steps: Save all ORCA output files per Sella step (only with optimizer="sella").
         orca_path: Path to ORCA executable (default: scheduler-specific).
         ks_method: KS wavefunction type: "rks", "uks", or "roks" (default: None, ORCA auto-detects).
+        efield: Static electric field (x, y, z) in atomic units, written as an ORCA
+            ``%scf`` ``EField`` block (default: None, no field). ORCA single points
+            only. Job directories are always built from root_dir, and a directory
+            whose input was written for another field is refused.
         mem_per_job_mb: Optional total-job ORCA memory budget in MB. When set,
             `%maxcore` is sized so total memory stays under 85% of this value.
             Recommended on memory-constrained nodes (Sandia CTS-1: ~60000,
@@ -158,6 +162,7 @@ class OrcaConfig(TypedDict, total=False):
     ks_method: str | None
     mem_per_job_mb: int | None
     trah: bool
+    efield: tuple[float, float, float] | None
     preopt: Literal["gxtb", "mlip"] | None
     preopt_fmax: float
     preopt_max_steps: int
@@ -188,6 +193,7 @@ DEFAULT_ORCA_CONFIG: OrcaConfig = {
     "diis_option": None,
     "ks_method": None,
     "trah": False,
+    "efield": None,
     "preopt": None,
     "preopt_fmax": 0.05,
     "preopt_max_steps": 200,
@@ -449,6 +455,41 @@ def _archive_previous_attempt(job_dir: Path) -> None:
         f.rename(dest / f.name)
 
 
+def _describe_efield(efield: tuple[float, float, float] | None) -> str:
+    if efield is None:
+        return "no field"
+    return "EField " + ", ".join(f"{c:.10g}" for c in efield)
+
+
+def _check_job_dir_field(
+    job_dir: Path, efield: tuple[float, float, float] | None
+) -> None:
+    """Refuse a job directory whose ORCA input was written for another field.
+
+    Finite-field runs differ only in the ``EField`` line of ``orca.inp``. Without
+    this check a directory of another field, or of the zero-field run, would be
+    graded or overwritten as this run's.
+
+    Args:
+        job_dir: Job directory, which may not exist yet.
+        efield: Field of this run in atomic units, or None for no field.
+
+    Raises:
+        ValueError: If ``job_dir/orca.inp`` exists and holds a different field.
+    """
+    orca_inp = job_dir / "orca.inp"
+    if not orca_inp.is_file():
+        return
+    existing = read_efield(orca_inp)
+    requested = normalize_efield(efield)
+    if existing != requested:
+        raise ValueError(
+            f"{job_dir} holds an ORCA input written with "
+            f"{_describe_efield(existing)}; this run asks for "
+            f"{_describe_efield(requested)}. Give each field its own root_dir."
+        )
+
+
 def _prepare_xtb_job(
     job_dir: Path,
     atoms: Any,
@@ -460,7 +501,9 @@ def _prepare_xtb_job(
 ) -> None:
     """Write the xTB engine inputs (``input.xyz``, ``xtb_config.json``, ``run_xtb.py``)."""
     unsupported = [
-        key for key in ("optimizer", "preopt", "nbo", "mbis") if config.get(key)
+        key
+        for key in ("optimizer", "preopt", "nbo", "mbis", "efield")
+        if config.get(key)
     ]
     if unsupported:
         raise ValueError(
@@ -514,7 +557,28 @@ def prepare_job_directory(
 
     Returns:
         Path to the created job directory.
+
+    Raises:
+        ValueError: If ``efield`` is set together with an optimizer, a
+            pre-optimization or the xTB engine, or if the job directory holds an
+            ORCA input written for another field.
     """
+    # Merge with defaults
+    config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
+
+    efield = config.get("efield")
+    if efield is not None:
+        blocked = [key for key in ("optimizer", "preopt") if config.get(key)]
+        if config.get("engine") == "xtb":
+            blocked.append("engine='xtb'")
+        if blocked:
+            raise ValueError(
+                "efield is for ORCA single points on a fixed geometry; unset "
+                + ", ".join(blocked)
+            )
+        # A database copied from another run still stores that run's job_dir.
+        force_root_dir = True
+
     if job_record.job_dir and not force_root_dir:
         job_dir = Path(job_record.job_dir)
     else:
@@ -525,12 +589,11 @@ def prepare_job_directory(
         )
         job_dir = root_dir / job_dir_name
 
+    _check_job_dir_field(job_dir, efield)
+
     job_dir.mkdir(parents=True, exist_ok=True)
     if archive_previous:
         _archive_previous_attempt(job_dir)
-
-    # Merge with defaults
-    config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
 
     # Write ORCA input file
     if job_record.geometry:
@@ -562,6 +625,7 @@ def prepare_job_directory(
             mbis=config.get("mbis", False),
             diis_option=config.get("diis_option"),
             trah=config.get("trah", False),
+            efield=config.get("efield"),
             cores=n_cores,
             opt=use_orca_opt,
             opt_level=config.get("opt_level", "normal"),
@@ -1049,6 +1113,7 @@ def _skip_finished_on_disk(
     workflow: ArchitectorWorkflow,
     hours_cutoff: float = 168,
     force_root_dir: bool = False,
+    efield: tuple[float, float, float] | None = None,
 ) -> list:
     """Filter out jobs that already completed or failed on disk.
 
@@ -1072,9 +1137,14 @@ def _skip_finished_on_disk(
             false timeout classifications on idle directories.
         force_root_dir: If True, skip DB job_dir and always use
             root_dir + pattern for lookups.
+        efield: Static electric field of this run (atomic units), or None.
 
     Returns:
         Filtered list of jobs (without completed/failed ones).
+
+    Raises:
+        ValueError: If a job directory holds an ORCA input written for another
+            field. Nothing is updated in the database in that case.
     """
     completed_ids: list[int] = []
     failed_ids: list[int] = []
@@ -1100,6 +1170,7 @@ def _skip_finished_on_disk(
             clean_jobs.append(job)
             continue
 
+        _check_job_dir_field(Path(job_dir), efield)
         status = check_job_termination(job_dir, hours_cutoff=hours_cutoff)
 
         if status == 1:
@@ -2789,6 +2860,10 @@ def submit_batch_parsl(
 
     # Merge ORCA config
     config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
+    if config.get("efield") is not None and not reroot:
+        # A database copied from another run still stores that run's job_dir.
+        print("efield run: ignoring database job_dir paths, using root_dir")
+        reroot = True
     is_xtb = config.get("engine") == "xtb"
     if not is_xtb and ("orca_path" not in config or config.get("orca_path") is None):
         if site.lower() == "sandia":
@@ -2852,6 +2927,7 @@ def submit_batch_parsl(
         job_dir_pattern,
         workflow,
         force_root_dir=reroot,
+        efield=config.get("efield"),
     )
 
     if not jobs_to_submit:
@@ -3528,6 +3604,10 @@ def submit_batch(
 
     # Merge config with defaults and set scheduler/site-specific orca_path
     config: OrcaConfig = {**DEFAULT_ORCA_CONFIG, **(orca_config or {})}
+    if config.get("efield") is not None and not reroot:
+        # A database copied from another run still stores that run's job_dir.
+        print("efield run: ignoring database job_dir paths, using root_dir")
+        reroot = True
     if config.get("engine") == "xtb":
         raise ValueError(
             "engine='xtb' is only supported in Parsl mode (--use-parsl); the per-job "
@@ -3584,6 +3664,7 @@ def submit_batch(
         job_dir_pattern,
         workflow,
         force_root_dir=reroot,
+        efield=config.get("efield"),
     )
 
     if not jobs_to_submit:
@@ -3740,6 +3821,18 @@ def submit_batch(
             print(f"Reset {len(not_submitted)} unclaimed jobs back to TO_RUN")
 
     return submitted_ids
+
+
+def _parse_efield(text: str) -> tuple[float, float, float]:
+    """argparse type of ``--efield``: three comma-separated numbers in atomic units."""
+    try:
+        field = normalize_efield(tuple(float(part) for part in text.split(",")))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected three comma-separated finite numbers such as 0,0,-0.002, "
+            f"got {text!r}"
+        ) from None
+    return field
 
 
 def main():
@@ -4100,6 +4193,22 @@ def main():
         ),
     )
     orca_group.add_argument(
+        "--efield",
+        type=_parse_efield,
+        default=None,
+        metavar="EX,EY,EZ",
+        help=(
+            "Static electric field in atomic units as EX,EY,EZ (frame of the input "
+            "geometry), written as an ORCA %%scf EField block. Write it with '=' "
+            "(--efield=0,0,-0.002) so a leading minus sign is not read as an "
+            "option. For finite-field single points: not valid with --optimizer, "
+            "--preopt, --engine xtb or --simple-input pm3. A database tracks one "
+            "job per structure, so run each field from its own copy of the "
+            "database and its own root_dir. Implies --reroot, and a job directory "
+            "whose input was written for another field is refused"
+        ),
+    )
+    orca_group.add_argument(
         "--optimizer",
         choices=["orca", "sella"],
         default=None,
@@ -4346,6 +4455,7 @@ def main():
                 ("--mbis", args.mbis),
                 ("--simple-input", args.simple_input != "omol"),
                 ("--mem-per-job", args.mem_per_job is not None),
+                ("--efield", args.efield is not None),
             )
             if is_set
         ]
@@ -4355,6 +4465,14 @@ def main():
             )
     elif args.xtb_method or args.xtb_path or args.xtb_grad:
         parser.error("--xtb-method/--xtb-path/--xtb-grad require --engine xtb")
+    if args.efield is not None:
+        if args.optimizer is not None or args.preopt is not None:
+            parser.error(
+                "--efield is for single points on a fixed geometry; remove "
+                "--optimizer/--preopt"
+            )
+        if args.simple_input == "pm3":
+            parser.error("--efield is not supported with --simple-input pm3")
     if args.optimizer == "sella" and args.opt_level != "normal":
         parser.error("--opt-level is only valid with --optimizer orca")
     if args.optimizer is None and args.opt_level != "normal":
@@ -4386,6 +4504,7 @@ def main():
         "save_all_steps": args.save_all_steps,
         "diis_option": "KDIIS" if args.kdiis else None,
         "trah": args.trah,
+        "efield": args.efield,
         "ks_method": args.ks_method,
         "mem_per_job_mb": args.mem_per_job,
         "preopt": args.preopt,

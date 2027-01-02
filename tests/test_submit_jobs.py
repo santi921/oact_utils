@@ -250,6 +250,97 @@ class TestPrepareJobDirectory:
         assert " UKS" not in content or " RKS" not in content
         assert " ROKS" not in content
 
+    def test_efield_written_to_orca_inp(self, mock_job_record, tmp_path):
+        """The field of the config reaches orca.inp as an EField line."""
+        orca_config: OrcaConfig = {
+            "efield": (0.002, 0.0, 0.0),
+            "orca_path": "/fake/path/to/orca",
+        }
+        job_dir = prepare_job_directory(
+            mock_job_record, tmp_path, orca_config=orca_config
+        )
+        content = (job_dir / "orca.inp").read_text()
+        assert "EField 0.002, 0, 0" in content
+
+    def test_no_efield_by_default(self, mock_job_record, tmp_path):
+        orca_config: OrcaConfig = {"orca_path": "/fake/path/to/orca"}
+        job_dir = prepare_job_directory(
+            mock_job_record, tmp_path, orca_config=orca_config
+        )
+        assert "EField" not in (job_dir / "orca.inp").read_text()
+
+    def test_efield_ignores_the_stored_job_dir(self, mock_job_record, tmp_path):
+        """A database copied from another run must not send the field job there."""
+        old = tmp_path / "zero_field" / "job_42"
+        mock_job_record.job_dir = str(old)
+        job_dir = prepare_job_directory(
+            mock_job_record,
+            tmp_path / "plus_z",
+            orca_config={
+                "efield": (0.0, 0.0, 0.002),
+                "orca_path": "/fake/path/to/orca",
+            },
+        )
+        assert job_dir == tmp_path / "plus_z" / "job_42"
+        assert not old.exists()
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [
+            (None, (0.0, 0.0, 0.002)),
+            ((0.0, 0.0, 0.002), None),
+            ((0.0, 0.0, 0.002), (0.0, 0.0, -0.002)),
+        ],
+    )
+    def test_directory_of_another_field_is_refused(
+        self, mock_job_record, tmp_path, first, second
+    ):
+        base = {"orca_path": "/fake/path/to/orca"}
+        job_dir = prepare_job_directory(
+            mock_job_record, tmp_path, orca_config={**base, "efield": first}
+        )
+        before = (job_dir / "orca.inp").read_text()
+        (job_dir / "orca.out").write_text("ORCA TERMINATED NORMALLY\n")
+        with pytest.raises(ValueError, match="own root_dir"):
+            prepare_job_directory(
+                mock_job_record,
+                tmp_path,
+                orca_config={**base, "efield": second},
+                archive_previous=True,
+            )
+        # the other run's input and output are untouched
+        assert (job_dir / "orca.inp").read_text() == before
+        assert (job_dir / "orca.out").exists()
+
+    def test_same_field_can_reuse_its_directory(self, mock_job_record, tmp_path):
+        config = {"efield": (0.0, 0.0, 0.002), "orca_path": "/fake/path/to/orca"}
+        first = prepare_job_directory(mock_job_record, tmp_path, orca_config=config)
+        second = prepare_job_directory(mock_job_record, tmp_path, orca_config=config)
+        assert first == second
+        assert "EField 0, 0, 0.002" in (second / "orca.inp").read_text()
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"optimizer": "orca"},
+            {"optimizer": "sella"},
+            {"preopt": "gxtb"},
+            {"engine": "xtb"},
+        ],
+    )
+    def test_efield_refused_outside_orca_single_points(
+        self, mock_job_record, tmp_path, extra
+    ):
+        """The library path refuses what the CLI refuses, before writing anything."""
+        config = {
+            "efield": (0.0, 0.0, 0.002),
+            "orca_path": "/fake/path/to/orca",
+            **extra,
+        }
+        with pytest.raises(ValueError, match="efield"):
+            prepare_job_directory(mock_job_record, tmp_path, orca_config=config)
+        assert not (tmp_path / "job_42").exists()
+
     def test_actinide_basis_applied(
         self, mock_actinide_job_record, tmp_path, orca_config_with_path
     ):
@@ -1747,6 +1838,53 @@ class TestSkipFinishedOnDisk:
         conn.close()
         return db_path
 
+    def _finished_field_job(self, root_dir, field_line):
+        job_dir = root_dir / "job_0"
+        job_dir.mkdir(parents=True)
+        (job_dir / "orca.out").write_text("Some output\nORCA TERMINATED NORMALLY\n")
+        (job_dir / "orca.inp").write_text(f"! wB97M-V\n%scf\n  {field_line}\nend\n")
+
+    def test_finished_directory_of_another_field_is_refused(self, tmp_path):
+        """A root_dir reused for another field must not complete this run's rows."""
+        from oact_utilities.workflows.architector_workflow import (
+            ArchitectorWorkflow,
+            JobStatus,
+        )
+        from oact_utilities.workflows.submit_jobs import _skip_finished_on_disk
+
+        db_path = self._make_db(tmp_path)
+        root_dir = tmp_path / "jobs"
+        self._finished_field_job(root_dir, "EField 0, 0, 0.002")
+
+        with ArchitectorWorkflow(db_path) as wf:
+            jobs = wf.get_jobs_by_status(JobStatus.TO_RUN, include_geometry=True)
+            with pytest.raises(ValueError, match="own root_dir"):
+                _skip_finished_on_disk(
+                    jobs, root_dir, "job_{orig_index}", wf, efield=(0.0, 0.0, -0.002)
+                )
+            with pytest.raises(ValueError, match="own root_dir"):
+                _skip_finished_on_disk(jobs, root_dir, "job_{orig_index}", wf)
+            assert len(wf.get_jobs_by_status(JobStatus.TO_RUN)) == 3
+
+    def test_finished_directory_of_the_same_field_is_skipped(self, tmp_path):
+        from oact_utilities.workflows.architector_workflow import (
+            ArchitectorWorkflow,
+            JobStatus,
+        )
+        from oact_utilities.workflows.submit_jobs import _skip_finished_on_disk
+
+        db_path = self._make_db(tmp_path)
+        root_dir = tmp_path / "jobs"
+        self._finished_field_job(root_dir, "EField 0, 0, 0.002")
+
+        with ArchitectorWorkflow(db_path) as wf:
+            jobs = wf.get_jobs_by_status(JobStatus.TO_RUN, include_geometry=True)
+            result = _skip_finished_on_disk(
+                jobs, root_dir, "job_{orig_index}", wf, efield=(0.0, 0.0, 0.002)
+            )
+            assert len(result) == 2
+            assert len(wf.get_jobs_by_status(JobStatus.COMPLETED)) == 1
+
     def test_no_directories_all_pass_through(self, tmp_path):
         """Jobs with no directories on disk all pass through."""
         from oact_utilities.workflows.architector_workflow import (
@@ -3136,6 +3274,100 @@ class TestMinAtomsCLI:
                 "40",
             ],
         )
+        with pytest.raises(SystemExit):
+            mod.main()
+
+
+class TestEfieldCLI:
+    """--efield reaches the ORCA config and is refused where the geometry can move."""
+
+    _make_db = TestMinAtomsCLI._make_db
+
+    def _argv(self, tmp_path, *extra):
+        return [
+            "submit_jobs",
+            str(self._make_db(tmp_path)),
+            str(tmp_path / "jobs"),
+            "--use-parsl",
+            "--scheduler",
+            "flux",
+            *extra,
+        ]
+
+    def test_forwarded_parsl(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, "--efield=0,0,-0.002"))
+        mod.main()
+        assert captured["orca_config"]["efield"] == (0.0, 0.0, -0.002)
+
+    @pytest.mark.parametrize("text", ["0,0,-2e-3", "0,0,-2E-3", "0, 0, -0.002"])
+    def test_negative_scientific_notation(self, tmp_path, monkeypatch, text):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, f"--efield={text}"))
+        mod.main()
+        assert captured["orca_config"]["efield"] == (0.0, 0.0, -0.002)
+
+    def test_default_is_no_field(self, tmp_path, monkeypatch):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        captured = {}
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: captured.update(k) or []
+        )
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path))
+        mod.main()
+        assert captured["orca_config"]["efield"] is None
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ("--optimizer", "orca"),
+            ("--optimizer", "sella"),
+            ("--preopt", "gxtb"),
+            ("--simple-input", "pm3"),
+            ("--engine", "xtb"),
+        ],
+    )
+    def test_rejected_with_incompatible_modes(self, tmp_path, monkeypatch, extra):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: pytest.fail("must not submit")
+        )
+        monkeypatch.setattr(
+            sys, "argv", self._argv(tmp_path, "--efield=0,0,0.002", *extra)
+        )
+        with pytest.raises(SystemExit):
+            mod.main()
+
+    @pytest.mark.parametrize("text", ["0,nan,0.002", "0,0", "0,0,0,0.002", "x,0,0"])
+    def test_rejects_malformed_field(self, tmp_path, monkeypatch, text):
+        import sys
+
+        from oact_utilities.workflows import submit_jobs as mod
+
+        monkeypatch.setattr(
+            mod, "submit_batch_parsl", lambda **k: pytest.fail("must not submit")
+        )
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, f"--efield={text}"))
         with pytest.raises(SystemExit):
             mod.main()
 

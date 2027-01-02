@@ -1,5 +1,6 @@
 # modified from om-data: https://github.com/Open-Catalyst-Project/om-data
 
+import math
 import os
 import re
 from shutil import which
@@ -287,6 +288,79 @@ def get_mem_estimate(
     return max(per_proc, _MAXCORE_FLOOR_MB)
 
 
+_EFIELD_LINE = re.compile(r"^[ \t]*EField[ \t]+([^#\n]+)", re.MULTILINE | re.IGNORECASE)
+
+
+def normalize_efield(
+    efield: tuple[float, float, float] | None,
+) -> tuple[float, float, float] | None:
+    """Field as it is written to, and read back from, an ORCA input.
+
+    Args:
+        efield: Field components (x, y, z) in atomic units, or None for no field.
+
+    Returns:
+        The three components at the 10 significant digits of the input file, or
+        None.
+
+    Raises:
+        ValueError: If ``efield`` is not three finite numbers.
+    """
+    if efield is None:
+        return None
+    comps = [float(c) for c in efield]
+    if len(comps) != 3 or not all(math.isfinite(c) for c in comps):
+        raise ValueError(f"efield must be three finite numbers (a.u.), got {efield!r}")
+    return (
+        float(f"{comps[0]:.10g}"),
+        float(f"{comps[1]:.10g}"),
+        float(f"{comps[2]:.10g}"),
+    )
+
+
+def _efield_block(efield: tuple[float, float, float]) -> str:
+    """ORCA ``%scf`` block for a static, homogeneous electric field.
+
+    Args:
+        efield: Field components (x, y, z) in atomic units, in the frame of the
+            input geometry.
+
+    Returns:
+        The block text. ORCA merges it with the template's own ``%scf`` block.
+
+    Raises:
+        ValueError: If ``efield`` is not three finite numbers.
+    """
+    comps = normalize_efield(efield)
+    return "%scf\n  EField " + ", ".join(f"{c:.10g}" for c in comps) + "\nend"
+
+
+def read_efield(orca_inp: str | os.PathLike) -> tuple[float, float, float] | None:
+    """Field of an ORCA input, as :func:`get_orca_blocks` writes it.
+
+    Args:
+        orca_inp: Path to the input file.
+
+    Returns:
+        The (x, y, z) field in atomic units, or None when the file is missing or
+        has no ``EField`` line.
+
+    Raises:
+        ValueError: If the ``EField`` line does not hold three finite numbers.
+    """
+    try:
+        with open(orca_inp) as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    match = _EFIELD_LINE.search(text)
+    if match is None:
+        return None
+    return normalize_efield(
+        tuple(float(c) for c in re.split(r"[,\s]+", match.group(1).strip()))
+    )
+
+
 def get_orca_blocks(
     atoms: Atoms,
     mult: int = 1,
@@ -310,6 +384,7 @@ def get_orca_blocks(
     ks_method: str | None = None,
     mem_per_job_mb: int | None = None,
     trah: bool = False,
+    efield: tuple[float, float, float] | None = None,
 ) -> tuple[str, list[str]]:
     """Build the ORCA simple-input line and %-blocks for ``atoms``.
 
@@ -323,6 +398,13 @@ def get_orca_blocks(
     DFT-NL dispersion not compatible with AutoTRAH"). With those functionals no TRAH
     step ever runs and the flag only drops ``NOSOSCF``, which does switch SOSCF on
     for UKS (``CNVSOSCF .... on`` in the output).
+
+    ``efield`` adds a static, homogeneous electric field (x, y, z in atomic units,
+    in the frame of the input geometry) as a second ``%scf`` block with ``EField``.
+    ORCA's energy then follows E = E0 - mu.F - 0.5 F.alpha.F with F as entered, and
+    the gradient includes the field term (checked on ORCA 6.0.1 with wB97M-V:
+    EnGrad runs and the net force on a neutral molecule stays zero). Meant for
+    finite-field single points; the pm3 template does not take it.
     """
 
     if opt:
@@ -394,6 +476,8 @@ def get_orca_blocks(
                 )
 
     elif simple_input == "pm3":
+        if efield is not None:
+            raise ValueError("efield is not supported with the pm3 template")
         # PM3 uses parameterized NDDO integrals -- no Gaussian basis, no DFT post-processing.
         # Return early before basis assembly, memory estimation, NBO, MBIS, and UKS logic.
         simple = ORCA_SIMPLE_INPUT_PM3.copy()
@@ -489,6 +573,9 @@ def get_orca_blocks(
             )
         )
 
+    if efield is not None:
+        orcablocks.append(_efield_block(efield))
+
     if scf_MaxIter:
         for block_line in orcablocks:
             if "maxiter 500" in block_line:
@@ -538,6 +625,7 @@ def write_orca_inputs(
     ks_method: str | None = None,
     mem_per_job_mb: int | None = None,
     trah: bool = False,
+    efield: tuple[float, float, float] | None = None,
 ) -> tuple[str, list[str]]:
     """
     One-off method to be used if you wanted to write inputs for an arbitrary
@@ -577,6 +665,7 @@ def write_orca_inputs(
         ks_method=ks_method,
         mem_per_job_mb=mem_per_job_mb,
         trah=trah,
+        efield=efield,
     )
 
     # print(orcablocks)
